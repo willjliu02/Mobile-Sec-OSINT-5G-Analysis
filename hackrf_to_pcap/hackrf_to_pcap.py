@@ -180,9 +180,18 @@ def main() -> int:
         if args.ssb_seconds != 0.04:
             unused.append("--ssb-seconds")
     if "protocol" not in modes:
-        for flag in ("decoder", "decoder_args", "decoder_pdu_format", "max_seconds", "keep_cf32"):
-            if getattr(args, flag, None):
+        for flag in (
+            "decoder",
+            "decoder_args",
+            "decoder_pdu_format",
+            "max_seconds",
+            "keep_cf32",
+            "decode_depth",
+        ):
+            if getattr(args, flag, None) and flag != "decode_depth":
                 unused.append(f"--{flag.replace('_', '-')}")
+            elif flag == "decode_depth" and getattr(args, "decode_depth", "mib") != "mib":
+                unused.append("--decode-depth")
 
     try:
         lock.acquire()
@@ -244,8 +253,23 @@ def main() -> int:
         summary_kwargs["ssb_result"] = ssb_result
 
         if "protocol" in modes and capture:
+            if ssb_result is None:
+                scs_list = [int(x) for x in args.scs.split(",")]
+                win = args.ssb_seconds
+                if args.max_seconds is not None:
+                    win = min(win, args.max_seconds)
+                ssb_result = search_ssb(
+                    capture,
+                    rows,
+                    ssb_seconds=win,
+                    scs_list=scs_list,
+                    peak_ratio=args.ssb_peak_ratio,
+                    freq_offset_span_hz=args.freq_offset_span_hz,
+                )
+                summary_kwargs["ssb_result"] = ssb_result
             final = out_dir / "protocol.pcapng"
             if not stage_complete(state, "protocol", final) or args.restart:
+                scs_list = [int(x) for x in args.scs.split(",")]
                 status = build_protocol_pcap(
                     final,
                     capture,
@@ -259,6 +283,11 @@ def main() -> int:
                     out_dir=out_dir,
                     state=state,
                     on_checkpoint=on_ckpt,
+                    decode_depth=args.decode_depth,
+                    ssb_seconds=args.ssb_seconds,
+                    scs_list=scs_list,
+                    peak_ratio=args.ssb_peak_ratio,
+                    freq_offset_span_hz=args.freq_offset_span_hz,
                 )
                 if status != "interrupted":
                     state["stages"]["protocol"] = {"status": "complete", "decoder": status}

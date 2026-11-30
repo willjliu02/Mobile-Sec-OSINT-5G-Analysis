@@ -597,14 +597,7 @@ class PcapngWriter:
         body += self._pack_options(extra=extra)
         self._write_block(PCAPNG_IDB, body)
 
-    def write_kv_udp(
-        self,
-        kv: dict[str, Any],
-        packet_comment: str = "",
-        ts_frac: Optional[float] = None,
-    ) -> None:
-        payload = "\n".join(f"{k}={v}" for k, v in kv.items()).encode("utf-8")
-        pkt = self._build_udp_packet(payload)
+    def _write_epb(self, pkt: bytes, packet_comment: str = "", ts_frac: Optional[float] = None) -> None:
         ts_usec = int(time.time() * 1_000_000)
         if ts_frac:
             ts_usec += int(ts_frac * 1_000_000) % 1_000_000
@@ -616,6 +609,23 @@ class PcapngWriter:
         body += self._pack_options(packet_comment)
         self._write_block(PCAPNG_EPB, body)
         self._packet_index += 1
+
+    def write_udp_payload(
+        self,
+        payload: bytes,
+        packet_comment: str = "",
+        ts_frac: Optional[float] = None,
+    ) -> None:
+        self._write_epb(self._build_udp_packet(payload), packet_comment, ts_frac)
+
+    def write_kv_udp(
+        self,
+        kv: dict[str, Any],
+        packet_comment: str = "",
+        ts_frac: Optional[float] = None,
+    ) -> None:
+        payload = "\n".join(f"{k}={v}" for k, v in kv.items()).encode("utf-8")
+        self._write_epb(self._build_udp_packet(payload), packet_comment, ts_frac)
 
     def _build_udp_packet(self, payload: bytes) -> bytes:
         udp_len = 8 + len(payload)
@@ -861,7 +871,13 @@ def build_base_argparser(prog: str, *, include_modes: bool) -> argparse.Argument
     ap.add_argument(
         "--decoder",
         type=Path,
-        help="External NR/LTE decoder executable for protocol mode",
+        help="protocol: builtin (default), or path to external NR/LTE decoder executable",
+    )
+    ap.add_argument(
+        "--decode-depth",
+        choices=("sync", "mib", "sib1"),
+        default="mib",
+        help="Builtin decoder: stop at sync metrics, MIB attempt, or SIB1 stage",
     )
     ap.add_argument(
         "--decoder-args",

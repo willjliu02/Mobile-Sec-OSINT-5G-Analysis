@@ -21,6 +21,9 @@ from pcap.common import (
     stream_iq_to_cf32,
     write_pcapng_atomic,
 )
+from pcap.nr_decode import is_builtin_decoder, run_builtin_nr_decoder
+from pcap.pcap_emit import emit_builtin_protocol_pcap
+from pcap.pdu_framing import wrap_mac_nr_pdu, wrap_mac_nr_pdu_legacy
 from pcap.ssb_pcap import SsbResult
 
 
@@ -59,16 +62,6 @@ def run_decoder(
     return subprocess.call([str(decoder)] + cmd.split())
 
 
-def wrap_mac_nr_pdu(pdu: bytes) -> bytes:
-    """Wireshark UDP heuristic: payload starts with mac-nr."""
-    # Minimal context tags: FMT_MAC_NR_VERSION, RADIO_TYPE=NR, DIR_UPLINK, RNTI_TYPE=NO_RNTI
-    hdr = b"mac-nr\x00"
-    hdr += struct.pack("<B", 1)  # version
-    hdr += struct.pack("<B", 2)  # RADIO_TYPE NR
-    hdr += struct.pack("<B", 1)  # direction uplink
-    hdr += struct.pack("<B", 0)  # rnti type
-    hdr += struct.pack("<I", 0)  # rnti
-    return hdr + pdu
 
 
 def copy_decoder_pcap(src: Path, dst: Path, section_comment: str) -> bool:
@@ -106,19 +99,35 @@ def build_protocol_pcap(
     out_dir: Path,
     state: dict,
     on_checkpoint,
+    decode_depth: str = "mib",
+    ssb_seconds: float = 0.04,
+    scs_list: Optional[list[int]] = None,
+    peak_ratio: float = 8.0,
+    freq_offset_span_hz: float = 20000.0,
 ) -> str:
     """Return decoder_status string."""
     partial_pcap = out_path.with_suffix(".pcapng.partial")
     if partial_pcap.exists() and not out_path.exists():
         partial_pcap.unlink(missing_ok=True)
 
+    if is_builtin_decoder(decoder):
+        result = run_builtin_nr_decoder(
+            capture,
+            rows,
+            ssb,
+            max_seconds=max_seconds,
+            decode_depth=decode_depth,
+            ssb_seconds=ssb_seconds,
+            scs_list=scs_list or [15, 30],
+            peak_ratio=peak_ratio,
+            freq_offset_span_hz=freq_offset_span_hz,
+        )
+        emit_builtin_protocol_pcap(out_path, capture, ssb, result)
+        return result.status
+
     if ssb is not None and not ssb.hit:
         write_reason_packet(out_path, "ssb_not_in_window", capture, ssb)
         return "ssb_not_in_window"
-
-    if decoder is None:
-        write_reason_packet(out_path, "decoder_not_provided", capture, ssb)
-        return "decoder_not_provided"
 
     pci = 0
     offset = 0.0
