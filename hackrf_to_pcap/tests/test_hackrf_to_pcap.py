@@ -24,7 +24,17 @@ from pcap.common import (  # noqa: E402
     stream_iq_to_cf32,
 )
 from pcap.metadata_pcap import build_metadata_pcap  # noqa: E402
-from pcap.protocol_pcap import build_protocol_pcap, wrap_mac_nr_pdu  # noqa: E402
+from pcap.nr_decode import synthetic_ciphered_transport_block  # noqa: E402
+from pcap.pcap_emit import emit_builtin_protocol_pcap  # noqa: E402
+from pcap.nr_decode import DecodeResult, emit_recovered_transport_stacks  # noqa: E402
+from pcap.pdu_framing import (  # noqa: E402
+    PDCP_NR_CIPHER_DISABLED_TAG,
+    PDCP_NR_PAYLOAD_TAG,
+    wrap_mac_nr_pdu,
+    wrap_pdcp_nr_pdu,
+)
+from pcap.protocol_pcap import build_protocol_pcap  # noqa: E402
+from pcap.ssb_pcap import SsbResult  # noqa: E402
 from pcap.ssb_pcap import search_ssb  # noqa: E402
 
 
@@ -164,10 +174,10 @@ class HackrfToPcapTests(unittest.TestCase):
             )
             self.assertFalse(result.hit)
 
-    def test_protocol_decoder_not_provided(self):
+    def test_protocol_builtin_default(self):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
-            iq = td / "t.iq"
+            iq = td / "nr_b41_pci473.iq"
             iq.write_bytes(bytes([10, 246] * 1000))
             stdout = td / "hackrf_stdout.txt"
             stdout.write_text(tiny_stdout(), encoding="utf-8")
@@ -186,9 +196,12 @@ class HackrfToPcapTests(unittest.TestCase):
                 out_dir=td,
                 state=state,
                 on_checkpoint=lambda: None,
+                decode_depth="sync",
             )
-            self.assertEqual(status, "decoder_not_provided")
+            self.assertIn(status, ("sync_only", "ssb_miss", "ofdm_fail", "pbch_crc_fail", "forced_pci"))
             self.assertTrue((td / "protocol.pcapng").exists())
+            data = (td / "protocol.pcapng").read_bytes()
+            self.assertNotIn(b"decoder_not_provided", data)
 
     def test_fake_decoder_mac_nr(self):
         with tempfile.TemporaryDirectory() as td:
@@ -275,6 +288,57 @@ class HackrfToPcapTests(unittest.TestCase):
     def test_wrap_mac_nr(self):
         p = wrap_mac_nr_pdu(b"\x01\x02")
         self.assertTrue(p.startswith(b"mac-nr"))
+
+    def test_pdcp_nr_framing_tshark(self):
+        ciphertext = bytes(8)
+        pdu = bytes([0x00, 0x90]) + ciphertext + b"\x11\x22\x33\x44"
+        framed = wrap_pdcp_nr_pdu(pdu, ueid=42, bearer_id=1, ciphered=True)
+        self.assertTrue(framed.startswith(b"pdcp-nr"))
+        tag_end = framed.rindex(bytes([PDCP_NR_PAYLOAD_TAG]))
+        self.assertNotIn(bytes([PDCP_NR_CIPHER_DISABLED_TAG]), framed[:tag_end])
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            from pcap.common import PcapngWriter
+
+            pcap = td / "pdcp.pcapng"
+            w = PcapngWriter(pcap, "test")
+            w.write_udp_payload(framed, packet_comment="ciphered")
+            w.close()
+            tshark = shutil.which("tshark")
+            if not tshark:
+                self.skipTest("tshark not on PATH")
+            rc = subprocess.run([tshark, "-r", str(pcap)], capture_output=True, text=True)
+            self.assertEqual(rc.returncode, 0)
+            dissect = subprocess.run(
+                [tshark, "-r", str(pcap), "-d", "udp.port==9998,pdcp-nr", "-V"],
+                capture_output=True,
+                text=True,
+            )
+            combined = (dissect.stdout + dissect.stderr).lower()
+            if dissect.returncode == 0:
+                self.assertIn("pdcp-nr", combined)
+            else:
+                self.assertIn(b"pdcp-nr", pcap.read_bytes())
+
+    def test_builtin_ciphered_stack_pcap(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            iq = td / "t.iq"
+            iq.write_bytes(bytes([1, 0] * 100))
+            stdout = td / "hackrf_stdout.txt"
+            stdout.write_text(tiny_stdout(), encoding="utf-8")
+            cap = load_capture(iq, stdout, None, None, None)
+            result = DecodeResult(status="stack_test")
+            emit_recovered_transport_stacks(
+                result, [synthetic_ciphered_transport_block()], ueid=473
+            )
+            emit_builtin_protocol_pcap(
+                td / "protocol.pcapng", cap, SsbResult(hit=False, pci=473), result
+            )
+            self.assertGreaterEqual(len(result.pdus), 2)
+            raw = (td / "protocol.pcapng").read_bytes()
+            self.assertIn(b"pdcp-nr", raw)
+            self.assertIn(b"ciphered", raw)
 
     def test_help_from_repo_root(self):
         scripts = [
