@@ -1,0 +1,88 @@
+"""estimates.csv schema and writing."""
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+
+ESTIMATE_FIELDS = [
+    "source_file",
+    "line_no",
+    "captured_time",
+    "technology",
+    "plmn",
+    "gci_hex",
+    "tac",
+    "pci",
+    "modem_timestamp_ms",
+    "method",
+    "lookup_status",
+    "match_variant",
+    "match_note",
+    "est_lat",
+    "est_lon",
+    "uncertainty_m",
+    "r_min_m",
+    "r_max_m",
+    "db_samples",
+    "pci_mismatch",
+    "candidate_count",
+    "truth_lat",
+    "truth_lon",
+    "gps_quality",
+    "error_m",
+    "inside_range",
+]
+
+
+def ensure_estimate_header(path: Path) -> None:
+    if not path.is_file() or path.stat().st_size == 0:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            csv.DictWriter(f, fieldnames=ESTIMATE_FIELDS).writeheader()
+
+
+def observation_to_csv_rows(obs, estimates, errors_inside) -> list[dict]:
+    from approx_dev_loc.estimate import gps_quality
+
+    rows = []
+    for er, (err, inside) in zip(estimates, errors_inside):
+        rows.append(
+            {
+                "source_file": obs.source_file,
+                "line_no": obs.line_no,
+                "captured_time": obs.captured_time,
+                "technology": obs.technology,
+                "plmn": obs.plmn,
+                "gci_hex": obs.gci_hex,
+                "tac": obs.tac,
+                "pci": obs.pci,
+                "modem_timestamp_ms": obs.modem_timestamp_ms,
+                "method": er.method,
+                "lookup_status": er.lookup_status,
+                "match_variant": er.match_variant,
+                "match_note": er.match_note,
+                "est_lat": er.est_lat,
+                "est_lon": er.est_lon,
+                "uncertainty_m": er.uncertainty_m,
+                "r_min_m": er.r_min_m,
+                "r_max_m": er.r_max_m,
+                "db_samples": er.db_samples,
+                "pci_mismatch": er.pci_mismatch,
+                "candidate_count": er.candidate_count,
+                "truth_lat": obs.latitude,
+                "truth_lon": obs.longitude,
+                "gps_quality": gps_quality(obs),
+                "error_m": err,
+                "inside_range": inside,
+            }
+        )
+    return rows
+
+
+def append_estimate_rows(path: Path, rows: list[dict]) -> None:
+    ensure_estimate_header(path)
+    with open(path, "a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ESTIMATE_FIELDS)
+        for row in rows:
+            w.writerow(row)
+        f.flush()
