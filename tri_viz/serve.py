@@ -3,10 +3,15 @@ from __future__ import annotations
 
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 import webbrowser
 
 from tri_viz.legend import LEGEND
 from tri_viz.load import format_detail
+
+CHUNK_SIZE = 100
+LEAD_SECONDS = 3
+MAX_CHUNK_LIMIT = 500
 
 _PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -42,9 +47,11 @@ _PAGE = """<!DOCTYPE html>
 <pre id="detail" class="panel" hidden></pre>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const STOPS = __STOPS__;
 const CFG = __CFG__;
 const COLORS = { A: "#1a73e8", B: "#e37400", C: "#7b1fa2", truth: "#1b8a3e" };
+let STOPS = [];
+const loadedChunks = new Set();
+const loadingChunks = new Map();
 
 const map = L.map("map", { zoomControl: true });
 L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -76,7 +83,55 @@ if (CFG.interactive) detailEl.hidden = false;
 
 let head = 0;
 let done = false;
-let timer = null;
+let streamTimer = null;
+
+function chunkStart(i) {
+  return Math.floor(i / CFG.chunkSize) * CFG.chunkSize;
+}
+function leadSamples() {
+  if (CFG.interactive) return 25;
+  return Math.max(10, Math.ceil(CFG.speed * CFG.leadSeconds));
+}
+function fetchChunk(offset) {
+  if (offset >= CFG.total) return Promise.resolve();
+  if (loadedChunks.has(offset)) return Promise.resolve();
+  if (loadingChunks.has(offset)) return loadingChunks.get(offset);
+  const url = "/stops?offset=" + offset + "&limit=" + CFG.chunkSize;
+  const pending = fetch(url).then(function (response) {
+    if (!response.ok) throw new Error("stops " + response.status);
+    return response.json();
+  }).then(function (data) {
+    data.stops.forEach(function (stop, i) {
+      STOPS[data.offset + i] = stop;
+    });
+    loadedChunks.add(offset);
+    loadingChunks.delete(offset);
+    schedulePrefetch();
+  }).catch(function (err) {
+    loadingChunks.delete(offset);
+    throw err;
+  });
+  loadingChunks.set(offset, pending);
+  return pending;
+}
+function ensureIndex(i) {
+  if (i < 0 || i >= CFG.total) return Promise.resolve();
+  if (STOPS[i]) return Promise.resolve();
+  return fetchChunk(chunkStart(i)).then(function () {
+    if (!STOPS[i]) throw new Error("missing sample " + (i + 1));
+  });
+}
+function schedulePrefetch() {
+  const start = chunkStart(head);
+  const chunkEnd = Math.min(start + CFG.chunkSize, CFG.total);
+  const runway = chunkEnd - 1 - head;
+  const lead = leadSamples();
+  const nextOffset = start + CFG.chunkSize;
+  if (runway <= lead && nextOffset < CFG.total) {
+    fetchChunk(nextOffset);
+    if (lead > CFG.chunkSize) fetchChunk(nextOffset + CFG.chunkSize);
+  }
+}
 
 function metersToLat(meters) { return meters / 111320; }
 function metersToLon(meters, lat) {
@@ -133,8 +188,19 @@ function drawMethod(method, truth, fade) {
 
 function render() {
   drawn.clearLayers();
+  const current = STOPS[head];
+  if (!current) {
+    titleEl.textContent = "loading…";
+    document.title = "tri_viz";
+    readoutEl.textContent = "loading sample " + (head + 1) + " / " + CFG.total;
+    if (CFG.interactive) detailEl.textContent = "";
+    return;
+  }
   const start = Math.max(0, head - CFG.memory + 1);
-  const visible = STOPS.slice(start, head + 1);
+  const visible = [];
+  for (let i = start; i <= head; i++) {
+    if (STOPS[i]) visible.push(STOPS[i]);
+  }
   visible.forEach(function (stop, i) {
     const fade = visible.length === 1 ? 1 : 0.35 + 0.65 * ((i + 1) / visible.length);
     const truth = { lat: stop.truth_lat, lon: stop.truth_lon };
@@ -151,10 +217,9 @@ function render() {
       }));
     }
   });
-  const current = STOPS[head];
   titleEl.textContent = current.title;
   document.title = current.title;
-  const bits = [(head + 1) + " / " + STOPS.length, current.gps_quality || ""];
+  const bits = [(head + 1) + " / " + CFG.total, current.gps_quality || ""];
   Object.keys(current.methods).forEach(function (name) {
     const method = current.methods[name];
     let text = name + " " + (method.lookup_status || method.kind);
@@ -201,34 +266,74 @@ function render() {
   map.invalidateSize();
 }
 
-function advance() {
-  if (head >= STOPS.length - 1) {
+function advanceOnce() {
+  if (head >= CFG.total - 1) {
     done = true;
-    if (timer) { clearInterval(timer); timer = null; }
+    if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
     render();
     return;
   }
   head += 1;
   render();
+  schedulePrefetch();
 }
-function back() {
+function streamTick() {
+  if (done) return;
+  const next = head + 1;
+  const step = function () {
+    schedulePrefetch();
+    advanceOnce();
+    if (!done) streamTimer = setTimeout(streamTick, 1000 / CFG.speed);
+  };
+  if (next < CFG.total) {
+    ensureIndex(next).then(step).catch(function () { render(); });
+  } else {
+    step();
+  }
+}
+function advanceInteractive() {
+  if (done) return;
+  const next = head + 1;
+  if (next >= CFG.total) {
+    done = true;
+    render();
+    return;
+  }
+  ensureIndex(next).then(function () {
+    advanceOnce();
+  }).catch(function () { render(); });
+}
+function backInteractive() {
   if (!CFG.interactive || head === 0) return;
   done = false;
-  head -= 1;
-  render();
+  const prev = head - 1;
+  ensureIndex(prev).then(function () {
+    head = prev;
+    render();
+    schedulePrefetch();
+  }).catch(function () { render(); });
 }
 document.addEventListener("keydown", function (event) {
   if (event.key === " " || event.key === "Enter") {
     if (!CFG.interactive) return;
     event.preventDefault();
-    advance();
+    advanceInteractive();
   } else if (event.key === "ArrowLeft") {
     event.preventDefault();
-    back();
+    backInteractive();
   }
 });
-render();
-if (!CFG.interactive) timer = setInterval(advance, 1000 / CFG.speed);
+function startup() {
+  fetchChunk(0).then(function () {
+    render();
+    schedulePrefetch();
+    if (!CFG.interactive && leadSamples() >= CFG.chunkSize / 2) {
+      fetchChunk(CFG.chunkSize);
+    }
+    if (!CFG.interactive) streamTick();
+  }).catch(function () { render(); });
+}
+startup();
 </script>
 </body>
 </html>
@@ -253,49 +358,102 @@ def _public_method(method: dict, truth_lat: float | None, truth_lon: float | Non
     }
 
 
-def page(stops: list[dict], interactive: bool, memory: int, speed: float) -> str:
+def public_stop(stop: dict, global_index: int, total: int) -> dict:
+    return {
+        "title": stop["title"],
+        "gps_quality": stop["gps_quality"],
+        "truth_lat": stop["truth_lat"],
+        "truth_lon": stop["truth_lon"],
+        "detail": format_detail(stop, global_index, total),
+        "methods": {
+            name: _public_method(method, stop["truth_lat"], stop["truth_lon"])
+            for name, method in stop["methods"].items()
+        },
+    }
+
+
+def stops_chunk(stops: list[dict], offset: int, limit: int) -> dict:
     total = len(stops)
-    payload = []
-    for index, stop in enumerate(stops, start=1):
-        payload.append(
-            {
-                "title": stop["title"],
-                "gps_quality": stop["gps_quality"],
-                "truth_lat": stop["truth_lat"],
-                "truth_lon": stop["truth_lon"],
-                "detail": format_detail(stop, index, total),
-                "methods": {
-                    name: _public_method(method, stop["truth_lat"], stop["truth_lon"])
-                    for name, method in stop["methods"].items()
-                },
-            }
-        )
-    data = json.dumps(payload).replace("<", "\\u003c")
+    if offset < 0:
+        raise ValueError("offset must be >= 0")
+    limit = max(1, min(limit, MAX_CHUNK_LIMIT))
+    end = min(offset + limit, total)
+    slice_stops = stops[offset:end]
+    items = [
+        public_stop(stop, offset + i + 1, total) for i, stop in enumerate(slice_stops)
+    ]
+    return {"total": total, "offset": offset, "stops": items}
+
+
+def _json_dumps(data: object) -> bytes:
+    return json.dumps(data).replace("<", "\\u003c").encode("utf-8")
+
+
+def page(interactive: bool, memory: int, speed: float, total: int) -> str:
     config = json.dumps(
         {
             "interactive": interactive,
             "memory": memory,
             "speed": speed,
             "legend": list(LEGEND),
+            "total": total,
+            "chunkSize": CHUNK_SIZE,
+            "leadSeconds": LEAD_SECONDS,
         }
     ).replace("<", "\\u003c")
-    return _PAGE.replace("__STOPS__", data).replace("__CFG__", config)
+    return _PAGE.replace("__CFG__", config)
+
+
+def _parse_stops_query(query: str) -> tuple[int, int]:
+    params = parse_qs(query)
+    try:
+        offset = int(params.get("offset", ["0"])[0])
+        limit = int(params.get("limit", [str(CHUNK_SIZE)])[0])
+    except ValueError as exc:
+        raise ValueError("bad query") from exc
+    if offset < 0:
+        raise ValueError("bad offset")
+    return offset, limit
+
+
+def _safe_write(wfile, data: bytes) -> None:
+    try:
+        wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass
 
 
 def serve(stops: list[dict], interactive: bool, memory: int, speed: float) -> None:
-    html = page(stops, interactive=interactive, memory=memory, speed=speed).encode("utf-8")
+    html = page(interactive=interactive, memory=memory, speed=speed, total=len(stops)).encode(
+        "utf-8"
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0]
-            if path != "/":
-                self.send_error(404)
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                _safe_write(self.wfile, html)
                 return
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html)))
-            self.end_headers()
-            self.wfile.write(html)
+            if path == "/stops":
+                try:
+                    offset, limit = _parse_stops_query(parsed.query)
+                    payload = stops_chunk(stops, offset, limit)
+                except ValueError:
+                    self.send_error(400)
+                    return
+                body = _json_dumps(payload)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                _safe_write(self.wfile, body)
+                return
+            self.send_error(404)
 
         def log_message(self, fmt: str, *args) -> None:
             return
