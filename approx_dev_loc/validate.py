@@ -53,13 +53,57 @@ def validate_output_dir(output: Path, *, is_file_ok: bool = False) -> None:
         raise ValidationError(f"--output is not writable: {output}")
 
 
-def validate_traces_dir(traces: Path) -> list[Path]:
+def _first_non_comment_line(path: Path) -> str | None:
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#"):
+                    return stripped
+    except OSError:
+        return None
+    return None
+
+
+def is_lte_discovery_file(path: Path) -> bool:
+    """LTE Discovery when the first data line is a CSV header with required columns."""
+    import csv
+
+    header_line = _first_non_comment_line(path)
+    if header_line is None:
+        return False
+    row = next(csv.reader([header_line]))
+    fieldnames = {c.strip() for c in row}
+    return all(c in fieldnames for c in REQUIRED_COLUMNS)
+
+
+def list_trace_files(traces: Path) -> list[Path]:
     if not traces.is_dir():
         raise ValidationError(f"--traces is not a directory: {traces}")
-    files = sorted(traces.glob("*.csv"))
+    files = sorted(p for p in traces.iterdir() if p.is_file())
     if not files:
-        raise ValidationError(f"no .csv files under --traces: {traces}")
+        raise ValidationError(f"no files under --traces: {traces}")
     return files
+
+
+def discover_trace_files(traces: Path) -> tuple[list[Path], list[Path], list[Path]]:
+    """Return (lte_csv_paths, gnss_logger_paths, all_paths)."""
+    all_files = list_trace_files(traces)
+    lte_files: list[Path] = []
+    gnss_files: list[Path] = []
+    for path in all_files:
+        if is_lte_discovery_file(path):
+            lte_files.append(path)
+        else:
+            gnss_files.append(path)
+    if not lte_files:
+        raise ValidationError(f"no LTE Discovery CSV files under --traces: {traces}")
+    return lte_files, gnss_files, all_files
+
+
+def validate_traces_dir(traces: Path) -> list[Path]:
+    lte_files, _gnss, _all = discover_trace_files(traces)
+    return lte_files
 
 
 def validate_token(token: str | None, *, required: bool) -> None:

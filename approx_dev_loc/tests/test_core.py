@@ -17,7 +17,7 @@ from approx_dev_loc.geo import TA_STEP_M, haversine_m
 from approx_dev_loc.join import match_observation
 from approx_dev_loc.keys import parse_gci_hex, parse_plmn, technology_to_radio
 from approx_dev_loc.io_util import truncate_partial_csv_to_last_newline
-from approx_dev_loc.opencellid import CellEntry, build_download_url, is_gzip_file
+from approx_dev_loc.opencellid import CellEntry, build_download_url, is_gzip_file, load_mcc_index
 from approx_dev_loc.shutdown import install_handlers, request_stop, stop_requested
 from approx_dev_loc.traces import Observation, load_observations, parse_row
 from approx_dev_loc.validate import ValidationError, validate_token
@@ -212,6 +212,38 @@ class TestDownloadUrl(unittest.TestCase):
         self.assertIn("opencellid.org/ocid/downloads", u)
         self.assertIn("file=310.csv.gz", u)
         self.assertIn("token=tok", u)
+
+
+class TestOpenCelliDLoad(unittest.TestCase):
+    def _write_gz(self, path: Path, body: str) -> None:
+        buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=buf, mode="wb") as gz:
+            gz.write(body.encode())
+        path.write_bytes(buf.getvalue())
+
+    def test_headerless_mcc_index(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            row = "LTE,310,260,5898240,4570714425,301,-74.01,40.72,800,25,1,0,0,0\n"
+            self._write_gz(cache / "310.csv.gz", row)
+            index = load_mcc_index(cache, {310})
+            self.assertEqual(len(index), 1)
+            key = ("LTE", 310, 260, 5898240, 4570714425)
+            self.assertIn(key, index)
+            m = match_observation(index, _obs())
+            self.assertEqual(m.status, "hit")
+            self.assertIsNotNone(m.entry)
+
+    def test_headed_mcc_index_skips_header(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            body = (
+                "radio,mcc,net,area,cell,unit,lon,lat,range,samples,changeable,created,updated,averageSignal\n"
+                "NR,310,260,5898240,4570714425,301,-74.01,40.72,800,25,1,0,0,0\n"
+            )
+            self._write_gz(cache / "310.csv.gz", body)
+            index = load_mcc_index(cache, {310})
+            self.assertEqual(len(index), 1)
 
 
 class TestGzipCache(unittest.TestCase):

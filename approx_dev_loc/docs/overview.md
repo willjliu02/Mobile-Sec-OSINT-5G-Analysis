@@ -10,9 +10,9 @@ For how lookup and the three methods are calculated, see [methods.md](methods.md
 
 Two sources.
 
-Phone exports from LTE Discovery: one spreadsheet per recording session. You pass the folder with `--traces`.
+Phone exports from LTE Discovery: one spreadsheet per recording session. You pass a folder with `--traces`. Any other file in that folder (for example a Google GnssLogger `.txt` log) is not LTE Discovery. If the first non-comment line is not an LTE Discovery CSV header, the file is parsed as a GnssLogger.
 
-A cell-database file from OpenCelliD for each country that appears in those exports. The country file is downloaded once, then reused from cache. A free token is needed only the first time that country file is missing.
+A cell-database file from OpenCelliD for each country that appears in the LTE exports. The country file is downloaded once, then reused from cache. A free token is needed only the first time that country file is missing.
 
 Most of the estimate comes from a handful of columns in each phone row. One column, `richMeasurementJson`, holds extra detail inside it.
 
@@ -26,7 +26,7 @@ Most of the estimate comes from a handful of columns in each phone row. One colu
 - `technology`: whether the phone is on 4G or 5G. Must match the database row. Method C runs only for 4G.
 - `pci`: a short local id for the cell tower’s signal. Used when the full cell id does not match cleanly, and to note when the database disagrees.
 - `rsrpDbm`: how strong the serving cell’s signal is. Method B uses a stronger signal as a heavier pull. The other methods ignore it.
-- `latitude`, `longitude`: where the phone’s map says it is. Used only to measure how far the estimate is from the phone.
+- `latitude`, `longitude`: where the phone’s map says it is, unless a GnssLogger overlay applies (below). Used only to measure how far the estimate is from the reference position.
 - `accuracyMeters`: how sure that map fix is, in meters. Used only to mark the better fixes. It does not move the estimate.
 - `capturedTime`: when the row was recorded. Used to label and order rows.
 - `richMeasurementJson`: extra detail packed into one column. Only the items below are read.
@@ -38,6 +38,10 @@ From that extra detail:
 - The modem’s clock for that sample (`serving_observation.modem_timestamp_ms`, or the first serving cell’s modem timestamp). Used so the same sample is not counted twice, and so a stopped run can continue.
 - Nearby cells the phone can hear (`neighbor_cells`). Method B only. For each one, the program reads the company, the cell id, the area, whether it is 4G or 5G, and the signal strength. The nearby cell’s short local id is read and then not used.
 - Timing advance, under any of the names `timing_advance`, `timingAdvance`, or `ta`. How far the phone is from the serving cell, in radio steps. Method C only.
+
+### GnssLogger overlay (scoring truth only)
+
+From each non-LTE file in `--traces`, only `Fix,GPS` rows are kept (`LatitudeDegrees`, `LongitudeDegrees`, `AccuracyMeters`, `UnixTimeMillis`). After LTE rows are deduplicated, each observation whose `capturedTime` (read as America/New_York local time) falls strictly between two GPS fixes no more than 2 seconds apart gets an interpolated logger position. That position replaces `latitude`, `longitude`, and `accuracy_meters` on the observation; `location_provider` becomes `gnss`. Unmatched rows keep the phone’s own coordinates. Logger positions never change method A/B/C estimates (`est_lat` / `est_lon`).
 
 **Unused phone columns:** `id`, `sourceId`, `uploadedTime`, `provider`, `simProvider`, `channel`, `band`, `bandwidthKHz`, `altitudeMeters`, `gps`, `rsrqDb`, `roaming`, `svLte`, the device and app columns, and the signal-quality columns. They name the phone, the frequency, the height, or the signal quality. None of that picks a database row or places the estimate. The yes/no `gps` column is not the map source the program uses. Device info, network status, and the signal values copied inside the extra detail are also ignored. The serving cell’s id and signal strength come from the plain columns.
 
@@ -57,11 +61,13 @@ OpenCelliD rows include:
 
 The pipeline runs in five short steps.
 
-1. Check that the phone files have the required columns and valid values.
-2. Keep one row when the same sample was saved more than once.
-3. Look up the serving cell in the database.
-4. Run the three methods on each kept reading.
-5. Compare each result to the phone’s map position.
+1. Split files in `--traces` into LTE Discovery CSVs and GnssLogger logs.
+2. Check that the LTE files have the required columns and valid values.
+3. Keep one row when the same sample was saved more than once.
+4. Optionally overlay GnssLogger GPS truth on matched observations (step above).
+5. Look up the serving cell in the database.
+6. Run the three methods on each kept reading.
+7. Compare each result to the reference position (phone or overlaid logger).
 
 If the cell is not in the database, that method has no location. See [methods.md](methods.md) for how the lookup and the three methods are calculated.
 

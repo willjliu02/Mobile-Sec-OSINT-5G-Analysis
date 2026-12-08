@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 from approx_dev_loc.attribution import utc_now_iso, write_attribution
@@ -26,13 +27,14 @@ from approx_dev_loc.traces import (
     read_observations_jsonl,
     write_observations_jsonl,
 )
+from approx_dev_loc.gnss import apply_gnss_truth, fixes_per_file, load_gps_fixes
 from approx_dev_loc.validate import (
     ValidationError,
+    discover_trace_files,
     scan_csv_headers_and_rows,
     validate_checkpoint,
     validate_output_dir,
     validate_token,
-    validate_traces_dir,
 )
 
 
@@ -71,6 +73,23 @@ def clear_run_state(out_dir: Path) -> None:
 
 def save_checkpoint(path: Path, state: dict) -> None:
     atomic_write_json(path, state)
+
+
+def _overlay_gnss_truth_if_present(observations: list, gnss_files: list[Path]) -> None:
+    if not gnss_files:
+        return
+    fixes = load_gps_fixes(gnss_files)
+    for path, count in fixes_per_file(gnss_files).items():
+        if count == 0:
+            print(f"note: {path.name}: no Fix,GPS rows", file=sys.stderr)
+    if not fixes:
+        names = ", ".join(p.name for p in gnss_files)
+        raise ValidationError(f"GnssLogger files yielded no usable Fix,GPS rows: {names}")
+    matched = apply_gnss_truth(observations, fixes)
+    print(
+        f"gnss truth overlay: {matched}/{len(observations)} observations",
+        file=sys.stderr,
+    )
 
 
 def fingerprints_match(a: list[dict], b: list[dict]) -> bool:
@@ -121,7 +140,7 @@ def _run_body(
     state_holder: dict,
 ) -> int:
     validate_output_dir(output)
-    csv_files = validate_traces_dir(traces)
+    csv_files, gnss_files, all_trace_files = discover_trace_files(traces)
     cache_dir = cache or default_cache_dir()
     cache_dir.mkdir(parents=True, exist_ok=True)
     if not os.access(cache_dir, os.W_OK):
@@ -143,7 +162,7 @@ def _run_body(
         print("Already complete (checkpoint stage=done). Use --restart to recompute.", file=sys.stderr)
         return 0
 
-    fingerprints = [file_fingerprint(p) for p in csv_files]
+    fingerprints = [file_fingerprint(p) for p in all_trace_files]
     if ckpt and ckpt.get("stage") != "done":
         old_fp = ckpt.get("trace_fingerprints")
         if old_fp is not None and not fingerprints_match(fingerprints, old_fp):
@@ -189,6 +208,7 @@ def _run_body(
             save_checkpoint(ckpt_path, state)
             return stop_signum() or 130
         observations = load_observations(csv_files)
+        _overlay_gnss_truth_if_present(observations, gnss_files)
         write_observations_jsonl(obs_path, observations)
         state["stage"] = "observations"
         save_checkpoint(ckpt_path, state)
@@ -198,6 +218,7 @@ def _run_body(
             observations = read_observations_jsonl(obs_path)
         else:
             observations = load_observations(csv_files)
+            _overlay_gnss_truth_if_present(observations, gnss_files)
             write_observations_jsonl(obs_path, observations)
 
     # Download

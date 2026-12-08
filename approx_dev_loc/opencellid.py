@@ -1,7 +1,6 @@
 """OpenCelliD MCC download, cache, and index."""
 from __future__ import annotations
 
-import csv
 import gzip
 import hashlib
 import shutil
@@ -15,6 +14,43 @@ from pathlib import Path
 DOWNLOAD_HOST = "opencellid.org"
 DOWNLOAD_PATH = "/ocid/downloads"
 CHUNK = 1 << 20
+
+# OpenCelliD cell_towers export order (see https://docs.opencellid.org/docs/downloads/database-format)
+OPENCELLID_ROW_LEN = 14
+
+
+def _parse_opencellid_row(parts: list[str]) -> CellEntry | None:
+    if len(parts) < OPENCELLID_ROW_LEN:
+        return None
+    try:
+        radio = parts[0].strip().upper()
+        mcc = int(parts[1])
+        net = int(parts[2])
+        area = int(parts[3])
+        cell = int(parts[4])
+        unit_raw = parts[5].strip()
+        unit = int(unit_raw) if unit_raw else None
+        lon = float(parts[6])
+        lat = float(parts[7])
+        range_raw = parts[8].strip()
+        rng = int(range_raw) if range_raw else None
+        samples = int(parts[9]) if parts[9].strip() else 0
+    except (ValueError, IndexError):
+        return None
+    return CellEntry(radio, mcc, net, area, cell, unit, lon, lat, rng, samples)
+
+
+def _iter_opencellid_rows(lines: object) -> object:
+    first = True
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if first:
+            first = False
+            if stripped.split(",", 1)[0].strip().lower() == "radio":
+                continue
+        yield stripped.split(",")
 
 
 @dataclass(frozen=True)
@@ -197,24 +233,10 @@ def load_mcc_index(
         if not is_gzip_file(final_path):
             raise FileNotFoundError(f"missing cached MCC {mcc} at {final_path}")
         with gzip.open(final_path, "rt", encoding="utf-8", errors="replace") as gz:
-            reader = csv.DictReader(gz)
-            for row in reader:
-                try:
-                    radio = (row.get("radio") or "").strip().upper()
-                    net = int(row["net"])
-                    area = int(row["area"])
-                    cell = int(row["cell"])
-                    unit_raw = row.get("unit") or ""
-                    unit = int(unit_raw) if str(unit_raw).strip() else None
-                    lon = float(row["lon"])
-                    lat = float(row["lat"])
-                    rng = int(row["range"]) if row.get("range") not in (None, "") else None
-                    samples = int(row.get("samples") or 0)
-                except (KeyError, ValueError):
+            for parts in _iter_opencellid_rows(gz):
+                entry = _parse_opencellid_row(parts)
+                if entry is None:
                     continue
-                entry = CellEntry(
-                    radio, mcc, net, area, cell, unit, lon, lat, rng, samples
-                )
-                key = (radio, mcc, net, area, cell)
+                key = (entry.radio, entry.mcc, entry.net, entry.area, entry.cell)
                 index.setdefault(key, []).append(entry)
     return index

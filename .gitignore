@@ -3,3 +3,7 @@ approx_dev_loc/.cache/
 __pycache__/
 
 .DS_Store
+
+lte_discovery/
+
+approx_outputs/

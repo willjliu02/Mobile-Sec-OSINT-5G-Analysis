@@ -2,11 +2,11 @@
 
 This note is the low-level companion to [overview.md](overview.md). It uses the same six sections. Sections 3 and 4 carry the match logic and the estimators. Sections 1, 2, 5, and 6 are short and point back to the overview for the full field list and how to open files.
 
-Implementation references: [join.py](../join.py), [estimate.py](../estimate.py), [geo.py](../geo.py), [keys.py](../keys.py), [output.py](../output.py), [metrics.py](../metrics.py).
+Implementation references: [join.py](../join.py), [estimate.py](../estimate.py), [geo.py](../geo.py), [keys.py](../keys.py), [gnss.py](../gnss.py), [output.py](../output.py), [metrics.py](../metrics.py).
 
 ## 1. Data fed in
 
-Same two sources as the overview: LTE Discovery CSV exports (`--traces`) and OpenCelliD MCC gzip files (cached under the module cache unless `--cache` is set). The pipeline loads only the columns and JSON keys described in the overview.
+Same two primary sources as the overview: LTE Discovery CSV exports and OpenCelliD MCC gzip files (cached under the module cache unless `--cache` is set). The `--traces` directory may also contain GnssLogger files (any file whose first non-comment line is not an LTE Discovery header). The pipeline loads only the LTE columns and JSON keys described in the overview, plus `Fix,GPS` rows from logger files for scoring truth.
 
 Values that enter the math directly:
 
@@ -15,9 +15,9 @@ Values that enter the math directly:
 - Neighbors: PLMN or MCC/MNC, GCI, TAC, technology, RSRP per neighbor (method B only).
 - Timing advance: integer from `richMeasurementJson` (method C only).
 - Database: `lat`, `lon`, `range`, `samples`, `unit` (PCI) for matched rows.
-- Truth for scoring only: phone `latitude`, `longitude`, plus provider and `accuracyMeters` for `gps_quality`.
+- Truth for scoring only: observation `latitude`, `longitude`, plus `location_provider` and `accuracyMeters` for `gps_quality` (from the phone row or from an overlaid GnssLogger fix).
 
-Phone position never updates `est_lat` / `est_lon`.
+Reference position never updates `est_lat` / `est_lon`.
 
 ## 2. What each data point is
 
@@ -26,6 +26,16 @@ See [overview.md §2](overview.md#2-what-each-data-point-is) for the complete in
 For computation, the observation is keyed internally as `(source_file, modem_timestamp_ms, gci_hex)` after deduplication. The OpenCelliD index is keyed as `(radio, mcc, net, area, cell)` where `net` is MNC and `area` is TAC.
 
 ## 3. What computation occurs
+
+### Trace file split
+
+Files under `--traces` are classified by header: if the first non-comment line lists every required LTE Discovery column, the file is loaded as CSV. Otherwise it is parsed as a GnssLogger text log.
+
+### GnssLogger truth overlay
+
+After deduplication, if any GnssLogger files were present, `Fix,GPS` fixes are sorted by `UnixTimeMillis`. For each observation, `capturedTime` is interpreted as America/New_York and compared to fix times in UTC. When sample time lies strictly between two fixes whose timestamps differ by at most 2000 ms, latitude and longitude are linearly interpolated; `accuracy_meters` is the worse of the two endpoint accuracies; `location_provider` is set to `gnss`. No extrapolation. If the directory contains non-LTE files but none yield a usable `Fix,GPS` row, the run fails before download.
+
+`gps_quality` treats `location_provider` of `gnss` like `gps` for the strict band (accuracy ≤ 10 m).
 
 ### Deduplication
 

@@ -198,7 +198,11 @@ def all_estimates(
 
 
 def gps_quality(obs: Observation) -> str:
-    if obs.location_provider == "gps" and obs.accuracy_meters is not None and obs.accuracy_meters <= 10:
+    if (
+        obs.location_provider in ("gps", "gnss")
+        and obs.accuracy_meters is not None
+        and obs.accuracy_meters <= 10
+    ):
         return "strict"
     return "other"
 
