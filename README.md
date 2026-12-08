@@ -63,7 +63,7 @@ python3 -m tri_viz --memory 8 --speed 2          # keep the last 8 samples, 2 pe
 python3 -m tri_viz -i                            # space or enter for the next sample
 ```
 
-Streaming is the default (`--stream` is the same mode). `--memory` defaults to 1. `--speed` defaults to 2 samples per second and is ignored with `-i`. The map title is that sample's `captured_time` as `MM/DD/YYYY HH:MM:SS`. In interactive mode the current sample is also on the map as `key: value` lines. Ctrl-C stops the server.
+Streaming is the default (`--stream` is the same mode). `--memory` defaults to 1. `--speed` defaults to 2 samples per second and is ignored with `-i`. The map title is that sample's `captured_time` as `MM/DD/YYYY HH:MM:SS`. Samples are stepped in `captured_time` order (earliest first). If `estimates.csv` is not a complete `approx_dev_loc` table (expected columns, three methods per sample, parseable times), the viewer prints an error and exits before opening the map. In interactive mode the current sample is also on the map as `key: value` lines. Ctrl-C stops the server.
 
 Tiles and the Leaflet script load from the network when the page is open. The same legend is printed in the terminal when the viewer starts:
 

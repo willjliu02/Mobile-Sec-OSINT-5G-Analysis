@@ -50,10 +50,10 @@ def _row(method, **overrides) -> str:
 
 
 class LoadTests(unittest.TestCase):
-    def _stops(self, body: str):
+    def _stops(self, body: str, header: str = HEADER):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "estimates.csv"
-            path.write_text(HEADER + "\n" + body, encoding="utf-8")
+            path.write_text(header + "\n" + body, encoding="utf-8")
             return load_stops(path)
 
     def test_groups_trio_and_hides_identical_b(self):
@@ -114,6 +114,72 @@ class LoadTests(unittest.TestCase):
             path.write_text(HEADER + "\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_stops(path)
+
+    def test_rejects_missing_header_column(self):
+        header = ",".join(name for name in HEADER.split(",") if name != "method")
+        with self.assertRaisesRegex(ValueError, "missing columns: method"):
+            self._stops(_row("A") + "\n", header=header)
+
+    def test_rejects_extra_header_column(self):
+        header = HEADER + ",extra"
+        with self.assertRaisesRegex(ValueError, "unexpected columns: extra"):
+            self._stops(_row("A") + "\n", header=header)
+
+    def test_rejects_missing_method(self):
+        with self.assertRaisesRegex(ValueError, "missing method"):
+            self._stops("\n".join(_row(m) for m in "AB") + "\n")
+
+    def test_rejects_duplicate_method(self):
+        body = "\n".join([_row("A"), _row("A", lookup_status="miss"), _row("C")]) + "\n"
+        with self.assertRaisesRegex(ValueError, "duplicate method A"):
+            self._stops(body)
+
+    def test_rejects_blank_line_no(self):
+        with self.assertRaisesRegex(ValueError, "blank line_no"):
+            self._stops("\n".join(_row(m, line_no="") for m in "ABC") + "\n")
+
+    def test_rejects_bad_captured_time(self):
+        with self.assertRaisesRegex(ValueError, "bad captured_time"):
+            self._stops("\n".join(_row(m, captured_time="not-a-time") for m in "ABC") + "\n")
+
+    def test_rejects_bad_est_lat(self):
+        with self.assertRaisesRegex(ValueError, "bad est_lat"):
+            self._stops("\n".join(_row(m, est_lat="abc") for m in "ABC") + "\n")
+
+    def test_sorts_stops_by_captured_time(self):
+        late = _row("A", line_no="2", captured_time="2026-12-02T22:00:00.000")
+        early = _row("A", line_no="1", captured_time="2026-12-02T20:00:00.000")
+        body = "\n".join(
+            [
+                late,
+                _row("B", line_no="2", captured_time="2026-12-02T22:00:00.000"),
+                _row("C", line_no="2", captured_time="2026-12-02T22:00:00.000"),
+                early,
+                _row("B", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+                _row("C", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+            ]
+        ) + "\n"
+        stops = self._stops(body)
+        self.assertEqual(len(stops), 2)
+        self.assertEqual(stops[0]["captured_time"], "2026-12-02T20:00:00.000")
+        self.assertEqual(stops[1]["captured_time"], "2026-12-02T22:00:00.000")
+
+    def test_equal_time_keeps_file_order(self):
+        first = _row("A", source_file="a.csv", line_no="1", captured_time="2026-12-02T20:00:00.000")
+        second = _row("A", source_file="b.csv", line_no="1", captured_time="2026-12-02T20:00:00.000")
+        body = "\n".join(
+            [
+                first,
+                _row("B", source_file="a.csv", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+                _row("C", source_file="a.csv", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+                second,
+                _row("B", source_file="b.csv", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+                _row("C", source_file="b.csv", line_no="1", captured_time="2026-12-02T20:00:00.000"),
+            ]
+        ) + "\n"
+        stops = self._stops(body)
+        self.assertEqual(stops[0]["rows"]["A"]["source_file"], "a.csv")
+        self.assertEqual(stops[1]["rows"]["A"]["source_file"], "b.csv")
 
 
 class ModeTests(unittest.TestCase):

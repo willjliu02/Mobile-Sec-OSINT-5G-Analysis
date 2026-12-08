@@ -35,6 +35,43 @@ METHOD_KEYS = (
     "inside_range",
 )
 METHOD_ORDER = ("A", "B", "C")
+REQUIRED_COLUMNS = (
+    "source_file",
+    "line_no",
+    "captured_time",
+    "technology",
+    "plmn",
+    "gci_hex",
+    "tac",
+    "pci",
+    "modem_timestamp_ms",
+    "method",
+    "lookup_status",
+    "match_variant",
+    "match_note",
+    "est_lat",
+    "est_lon",
+    "uncertainty_m",
+    "r_min_m",
+    "r_max_m",
+    "db_samples",
+    "pci_mismatch",
+    "candidate_count",
+    "truth_lat",
+    "truth_lon",
+    "gps_quality",
+    "error_m",
+    "inside_range",
+)
+NUMERIC_COLUMNS = (
+    "est_lat",
+    "est_lon",
+    "uncertainty_m",
+    "r_min_m",
+    "r_max_m",
+    "truth_lat",
+    "truth_lon",
+)
 
 
 def _blank(value: str | None) -> bool:
@@ -45,6 +82,40 @@ def _num(value: str | None) -> float | None:
     if _blank(value):
         return None
     return float(value)
+
+
+def _parse_captured_time(path: Path, line_i: int, raw: str) -> datetime:
+    text = raw.strip()
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(f"{path}: line {line_i}: bad captured_time") from exc
+
+
+def _check_header(path: Path, fieldnames: list[str] | None) -> list[str]:
+    if not fieldnames:
+        raise ValueError(f"{path}: missing header")
+    names = set(fieldnames)
+    required = set(REQUIRED_COLUMNS)
+    missing = sorted(required - names)
+    unexpected = sorted(names - required)
+    if missing or unexpected:
+        parts = []
+        if missing:
+            parts.append(f"missing columns: {', '.join(missing)}")
+        if unexpected:
+            parts.append(f"unexpected columns: {', '.join(unexpected)}")
+        raise ValueError(f"{path}: {'; '.join(parts)}")
+    return list(fieldnames)
+
+
+def _require_numeric(path: Path, line_i: int, column: str, value: str | None) -> None:
+    if _blank(value):
+        return
+    try:
+        float(value)
+    except ValueError as exc:
+        raise ValueError(f"{path}: line {line_i}: bad {column}") from exc
 
 
 def kind_of(lat: float | None, lon: float | None) -> str:
@@ -114,29 +185,65 @@ def format_detail(stop: dict, index: int, total: int) -> str:
 def load_stops(path: Path) -> list[dict]:
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
-        if not reader.fieldnames:
-            raise ValueError(f"{path}: missing header")
-        columns = list(reader.fieldnames)
+        columns = _check_header(path, list(reader.fieldnames) if reader.fieldnames else None)
         grouped: dict[tuple[str, str], dict] = {}
-        order: list[tuple[str, str]] = []
+        seen_index = 0
         for line_i, row in enumerate(reader, start=2):
-            source = row.get("source_file", "")
-            line_no = row.get("line_no", "")
-            key = (source, line_no if not _blank(line_no) else f"#{line_i}")
-            if key not in grouped:
-                grouped[key] = {"rows": {}, "columns": columns}
-                order.append(key)
+            source = (row.get("source_file") or "").strip()
+            line_no = (row.get("line_no") or "").strip()
+            if _blank(source):
+                raise ValueError(f"{path}: line {line_i}: blank source_file")
+            if _blank(line_no):
+                raise ValueError(f"{path}: line {line_i}: blank line_no")
+            captured_raw = (row.get("captured_time") or "").strip()
+            if _blank(captured_raw):
+                raise ValueError(f"{path}: line {line_i}: blank captured_time")
+            captured_parsed = _parse_captured_time(path, line_i, captured_raw)
             method = (row.get("method") or "").strip()
-            if method:
-                grouped[key]["rows"][method] = {k: row.get(k, "") or "" for k in columns}
+            if method not in METHOD_ORDER:
+                raise ValueError(f"{path}: line {line_i}: bad method {method!r}")
+            for column in NUMERIC_COLUMNS:
+                _require_numeric(path, line_i, column, row.get(column))
+
+            key = (source, line_no)
+            if key not in grouped:
+                grouped[key] = {
+                    "rows": {},
+                    "columns": columns,
+                    "captured_parsed": captured_parsed,
+                    "first_seen": seen_index,
+                }
+                seen_index += 1
+            bucket = grouped[key]
+            if bucket["captured_parsed"] != captured_parsed:
+                raise ValueError(
+                    f"{path}: line {line_i}: captured_time disagrees for {source}:{line_no}"
+                )
+            if method in bucket["rows"]:
+                raise ValueError(
+                    f"{path}: line {line_i}: duplicate method {method} for {source}:{line_no}"
+                )
+            bucket["rows"][method] = {k: row.get(k, "") or "" for k in columns}
+
+    try:
+        keys_sorted = sorted(
+            grouped,
+            key=lambda key: (grouped[key]["captured_parsed"], grouped[key]["first_seen"]),
+        )
+    except TypeError as exc:
+        raise ValueError(f"{path}: captured_time values are not comparable") from exc
 
     stops = []
-    for key in order:
+    for key in keys_sorted:
         stop = grouped[key]
         rows = stop["rows"]
-        if not rows:
-            continue
-        first = next(iter(rows.values()))
+        missing = [name for name in METHOD_ORDER if name not in rows]
+        if missing:
+            source, line_no = key
+            raise ValueError(
+                f"{path}: sample {source}:{line_no} missing method(s) {', '.join(missing)}"
+            )
+        first = rows["A"]
         truth_lat = _num(first.get("truth_lat"))
         truth_lon = _num(first.get("truth_lon"))
         methods = {}
