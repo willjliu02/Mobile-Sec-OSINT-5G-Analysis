@@ -1,5 +1,49 @@
 # Mobile-Sec-OSINT-5G-Analysis
 
+## How to run
+
+Run `python3 -m approx_dev_loc` from the repo root. The three paths below are gitignored (see [.gitignore](.gitignore)); you supply or generate them locally.
+
+```
+.
+├── lte_discovery/<session>/     # --traces; files only, no subfolders
+│   ├── session.csv              # LTE Discovery CSV
+│   └── gnss.txt                 # optional GnssLogger
+├── approx_dev_loc/.cache/<mcc>.csv.gz
+└── approx_outputs/<run>/        # --output
+    ├── estimates.csv
+    ├── metrics.json
+    ├── observations.jsonl
+    ├── checkpoint.json
+    └── ATTRIBUTION.txt
+```
+
+### `lte_discovery/`
+
+- **Why ignored:** Field captures (GPS, cell IDs, device/network fields in `richMeasurementJson`). Large, session-specific, not for the public repo.
+- **Put here:** One flat folder per session (`--traces`, default `lte_discovery/mob_sec_lte_discovery_collection`). At least one LTE Discovery CSV; optional GnssLogger `.txt` from the same session for scoring truth. CSV header must include `plmn`, `gci`, `tac`, `technology`, `latitude`, `longitude`, `rsrpDbm`, `accuracyMeters`, `capturedTime`, `richMeasurementJson`, `pci`. Naive `capturedTime` is America/New_York. Any other file in the folder is parsed as GnssLogger and must contain `Fix,GPS` rows.
+- **Get it from:** Export CSV from the **LTE Discovery** Android app. Optional: **Google Gnss Logger** log from the same walk. Share team copies outside git if needed.
+
+### `approx_dev_loc/.cache/`
+
+- **Why ignored:** Large per-country OpenCelliD dumps, change over time, **CC BY-SA 4.0**; each clone keeps its own snapshot.
+- **Put here:** `{mcc}.csv.gz` (one per country code in your traces’ `plmn`, e.g. `310.csv.gz` for US).
+- **Get it from:** **Automatic:** `export OPENCELLID_TOKEN=your_token` (free token at [opencellid.org](https://opencellid.org/)); first run downloads missing files. **Manual:** `https://opencellid.org/ocid/downloads?token=TOKEN&type=mcc&file=<mcc>.csv.gz`. A file already in `.cache/` is reused; no token needed then.
+
+### `approx_outputs/`
+
+- **Why ignored:** Derived output (use `--restart` to regenerate); can be large.
+- **Put here:** Writable directory for `--output` (e.g. `approx_outputs/cell_loc`). Pipeline writes the files in the tree above.
+- **Get it from:** Create the path; the command fills it. Do not hand-edit.
+
+```bash
+python3 -m approx_dev_loc \
+  --traces lte_discovery/mob_sec_lte_discovery_collection \
+  --output approx_outputs/cell_loc
+```
+
+`estimates.csv` has 3 rows per sample (`method` A/B/C). Blank `est_lat` is a miss. `error_m` is meters from the GPS. Trust `gps_quality=strict` (accuracy ≤ 10 m). `inside_range` means that error is inside the cell’s published radius. In `metrics.json` → `global`: `method_a_hit_rate`, `median_error_m_all`, `frac_within_500m_all`.
+
 Run from the repository root. Use `--help` on each command for flags and defaults.
 
 ```bash
@@ -17,17 +61,7 @@ python3 -m approx_dev_loc --help
 
 ## Approximate device location
 
-Documentation: [overview](approx_dev_loc/docs/overview.md) (what the pipeline does) and [methods](approx_dev_loc/docs/methods.md) (lookup and estimators).
-
-**Format the data.** LTE Discovery exports are CSV files, one session per file, in `lte_discovery/mob_sec_lte_discovery_collection/`. You do not build an OpenCelliD file. A free token from [OpenCelliD](https://opencellid.org/) is required the first time a country code in those exports is not already cached.
-
-**Run.** Example:
-
-```bash
-python3 -m approx_dev_loc --output ./outputs/cell_loc
-```
-
-**Read the output.** `estimates.csv` has one row per observation per method. `est_lat` and `est_lon` are the estimated position; `error_m` is the distance to that row's GPS. `gps_quality` is `strict` only for a GPS fix with accuracy 10 m or better; other fixes are still estimated under `other`. `metrics.json` summarizes hit rate and error percentiles, including the share within 100, 250, and 500 m. OpenCelliD `range` is the published radius used for `inside_range`, not a confidence interval. `ATTRIBUTION.txt` is the license credit because estimates include OpenCelliD coordinates.
+Documentation: [overview](approx_dev_loc/docs/overview.md) (what the pipeline does) and [methods](approx_dev_loc/docs/methods.md) (lookup and estimators). Setup, token, and how to read the output are in [How to run](#how-to-run).
 
 ## HackRF to PCAPNG
 
