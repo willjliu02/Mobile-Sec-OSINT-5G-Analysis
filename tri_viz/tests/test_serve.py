@@ -4,7 +4,14 @@ from __future__ import annotations
 import unittest
 
 from tri_viz.load import load_stops
-from tri_viz.serve import CHUNK_SIZE, VIEW_ERROR_SCALE, predicted_chunk_view, public_stop, stops_chunk
+from tri_viz.serve import (
+    CHUNK_SIZE,
+    VIEW_MARGIN_SCALE,
+    _haversine_m,
+    predicted_chunk_view,
+    public_stop,
+    stops_chunk,
+)
 from tri_viz.tests.test_load import HEADER, _row
 
 
@@ -58,21 +65,20 @@ class ServeTests(unittest.TestCase):
         north, east = bounds[1]
         lat_span_m = (north - south) * 111_320
         lon_span_m = (east - west) * 111_320 * 0.75
-        self.assertLess(lat_span_m, 2500)
-        self.assertLess(lon_span_m, 2500)
+        uncertainty_span = 2 * VIEW_MARGIN_SCALE * 1000
+        self.assertLess(lat_span_m, uncertainty_span)
+        self.assertLess(lon_span_m, uncertainty_span)
 
-    def test_chunk_view_scales_with_error_m_when_collocated(self):
+    def test_chunk_view_centroid_and_max_distance_scale(self):
+        truth_lat, truth_lon = 40.0, -74.0
+        sep_m = 100.0
+        est_lat = truth_lat + sep_m / 111_320
         body = "\n".join(
-            _row(
-                m,
-                est_lat="40.69",
-                est_lon="-73.99",
-                truth_lat="40.69",
-                truth_lon="-73.99",
-                uncertainty_m="1000",
-                error_m="50",
-            )
-            for m in "ABC"
+            [
+                _row("A", est_lat=f"{est_lat}", est_lon=f"{truth_lon}", truth_lat=f"{truth_lat}", truth_lon=f"{truth_lon}"),
+                _row("B", est_lat=f"{est_lat}", est_lon=f"{truth_lon}", truth_lat=f"{truth_lat}", truth_lon=f"{truth_lon}"),
+                _row("C", est_lat="", est_lon="", truth_lat=f"{truth_lat}", truth_lon=f"{truth_lon}"),
+            ]
         ) + "\n"
         import tempfile
         from pathlib import Path
@@ -81,13 +87,21 @@ class ServeTests(unittest.TestCase):
             path = Path(tmp) / "estimates.csv"
             path.write_text(HEADER + "\n" + body, encoding="utf-8")
             stops = load_stops(path)
-        bounds = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)["bounds"]
+        chunk = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)
+        center = chunk["center"]
+        bounds = chunk["bounds"]
+        self.assertIsNotNone(center)
         self.assertIsNotNone(bounds)
+        points = [(truth_lat, truth_lon), (est_lat, truth_lon)]
+        mean_lat = sum(p[0] for p in points) / len(points)
+        mean_lon = sum(p[1] for p in points) / len(points)
+        self.assertAlmostEqual(center["lat"], mean_lat)
+        self.assertAlmostEqual(center["lon"], mean_lon)
+        max_dist = max(_haversine_m(mean_lat, mean_lon, lat, lon) for lat, lon in points)
         south, _ = bounds[0]
         north, _ = bounds[1]
         lat_span_m = (north - south) * 111_320
-        expected = 2 * VIEW_ERROR_SCALE * (50 / 2)
-        self.assertAlmostEqual(lat_span_m, expected, delta=15)
+        self.assertAlmostEqual(lat_span_m, 2 * VIEW_MARGIN_SCALE * max_dist, delta=20)
 
     def test_chunk_view_center_is_bounds_midpoint(self):
         stops = self._one_stop_file()
@@ -102,6 +116,12 @@ class ServeTests(unittest.TestCase):
         self.assertAlmostEqual(center["lon"], (west + east) / 2)
         self.assertLess(south, north)
         self.assertLess(west, east)
+        truth_lat, truth_lon = 40.69, -73.99
+        est_lat, est_lon = 40.68, -73.98
+        mean_lat = (truth_lat + est_lat + est_lat) / 3
+        mean_lon = (truth_lon + est_lon + est_lon) / 3
+        self.assertAlmostEqual(center["lat"], mean_lat, places=5)
+        self.assertAlmostEqual(center["lon"], mean_lon, places=5)
 
     def test_chunk_view_includes_memory_overlap(self):
         import copy
