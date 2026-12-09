@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 
 from tri_viz.load import load_stops
-from tri_viz.serve import CHUNK_SIZE, public_stop, stops_chunk
+from tri_viz.serve import CHUNK_SIZE, predicted_chunk_view, public_stop, stops_chunk
 from tri_viz.tests.test_load import HEADER, _row
 
 
@@ -49,6 +49,65 @@ class ServeTests(unittest.TestCase):
         via_chunk = stops_chunk(stops, 0, 10)["stops"][0]
         self.assertEqual(direct["title"], via_chunk["title"])
         self.assertEqual(direct["detail"], via_chunk["detail"])
+
+    def test_chunk_view_center_is_bounds_midpoint(self):
+        stops = self._one_stop_file()
+        chunk = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)
+        center = chunk["center"]
+        bounds = chunk["bounds"]
+        self.assertIsNotNone(center)
+        self.assertIsNotNone(bounds)
+        south, west = bounds[0]
+        north, east = bounds[1]
+        self.assertAlmostEqual(center["lat"], (south + north) / 2)
+        self.assertAlmostEqual(center["lon"], (west + east) / 2)
+        self.assertLess(south, north)
+        self.assertLess(west, east)
+
+    def test_chunk_view_includes_memory_overlap(self):
+        import copy
+
+        stops = self._one_stop_file()
+        far = copy.deepcopy(stops[0])
+        far["rows"]["A"]["line_no"] = "2"
+        far["rows"]["B"]["line_no"] = "2"
+        far["rows"]["C"]["line_no"] = "2"
+        far["captured_time"] = "2026-12-02T21:00:00.000"
+        far["title"] = "12/02/2026 21:00:00"
+        far["truth_lat"] = 41.0
+        far["truth_lon"] = -72.0
+        far["methods"]["A"]["lat"] = 41.01
+        far["methods"]["A"]["lon"] = -72.01
+        far["methods"]["B"]["lat"] = 41.01
+        far["methods"]["B"]["lon"] = -72.01
+        far["methods"]["C"]["lat"] = 41.01
+        far["methods"]["C"]["lon"] = -72.01
+        two = stops + [far]
+
+        narrow_center, _ = predicted_chunk_view(two, 1, 2, memory=1)
+        wide_center, _ = predicted_chunk_view(two, 1, 2, memory=2)
+        self.assertIsNotNone(narrow_center)
+        self.assertIsNotNone(wide_center)
+        self.assertLess(wide_center["lat"], narrow_center["lat"])
+
+    def test_chunk_view_empty_when_nothing_drawable(self):
+        body = "\n".join(
+            [
+                _row("A", est_lat="", est_lon="", truth_lat="", truth_lon=""),
+                _row("B", est_lat="", est_lon="", truth_lat="", truth_lon=""),
+                _row("C", est_lat="", est_lon="", truth_lat="", truth_lon=""),
+            ]
+        ) + "\n"
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "estimates.csv"
+            path.write_text(HEADER + "\n" + body, encoding="utf-8")
+            stops = load_stops(path)
+        chunk = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)
+        self.assertIsNone(chunk["center"])
+        self.assertIsNone(chunk["bounds"])
 
 
 if __name__ == "__main__":

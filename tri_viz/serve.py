@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 import webbrowser
@@ -84,6 +85,8 @@ if (CFG.interactive) detailEl.hidden = false;
 let head = 0;
 let done = false;
 let streamTimer = null;
+const chunkViews = {};
+let appliedChunkOffset = null;
 
 function chunkStart(i) {
   return Math.floor(i / CFG.chunkSize) * CFG.chunkSize;
@@ -105,6 +108,7 @@ function fetchChunk(offset) {
       STOPS[data.offset + i] = stop;
     });
     loadedChunks.add(offset);
+    chunkViews[offset] = { center: data.center, bounds: data.bounds };
     loadingChunks.delete(offset);
     schedulePrefetch();
   }).catch(function (err) {
@@ -149,6 +153,18 @@ function circleRing(lat, lon, radiusM) {
   return pts;
 }
 function add(layer) { drawn.addLayer(layer); return layer; }
+
+function applyChunkViewIfNeeded() {
+  const off = chunkStart(head);
+  if (off === appliedChunkOffset) return;
+  const view = chunkViews[off];
+  if (!view || !view.bounds) {
+    appliedChunkOffset = off;
+    return;
+  }
+  map.fitBounds(view.bounds, { padding: [28, 28], maxZoom: 16 });
+  appliedChunkOffset = off;
+}
 
 function drawMethod(method, truth, fade) {
   const color = COLORS[method.name];
@@ -231,38 +247,7 @@ function render() {
   if (CFG.interactive) bits.push("space/enter next, left back");
   readoutEl.textContent = bits.filter(Boolean).join("\\n");
   if (CFG.interactive) detailEl.textContent = current.detail;
-  const bounds = L.latLngBounds([]);
-  function include(lat, lon) {
-    if (lat != null && lon != null && isFinite(lat) && isFinite(lon)) bounds.extend([lat, lon]);
-  }
-  function includeRadius(lat, lon, meters) {
-    include(lat, lon);
-    if (!meters) return;
-    const dlat = metersToLat(meters);
-    const dlon = metersToLon(meters, lat);
-    include(lat - dlat, lon - dlon);
-    include(lat + dlat, lon + dlon);
-  }
-  visible.forEach(function (stop) {
-    include(stop.truth_lat, stop.truth_lon);
-    Object.keys(stop.methods).forEach(function (name) {
-      const method = stop.methods[name];
-      if (!method.show) return;
-      if (method.kind === "point") {
-        const radius = method.name === "C" ? method.r_max_m : method.uncertainty_m;
-        includeRadius(method.lat, method.lon, radius);
-      } else if (method.kind === "line_lat") {
-        include(method.lat, method.anchor_lon);
-        includeRadius(method.lat, method.anchor_lon, method.half_m);
-      } else if (method.kind === "line_lon") {
-        include(method.anchor_lat, method.lon);
-        includeRadius(method.anchor_lat, method.lon, method.half_m);
-      }
-    });
-  });
-  if (bounds.isValid()) {
-    map.fitBounds(bounds, { padding: [28, 28], maxZoom: 16 });
-  }
+  applyChunkViewIfNeeded();
   map.invalidateSize();
 }
 
@@ -358,6 +343,96 @@ def _public_method(method: dict, truth_lat: float | None, truth_lon: float | Non
     }
 
 
+_M_PER_DEG_LAT = 111_320.0
+
+
+def _meters_to_lat(meters: float) -> float:
+    return meters / _M_PER_DEG_LAT
+
+
+def _meters_to_lon(meters: float, lat: float) -> float:
+    return meters / (_M_PER_DEG_LAT * math.cos(math.radians(lat)))
+
+
+class _ViewBox:
+    __slots__ = ("south", "north", "west", "east", "valid")
+
+    def __init__(self) -> None:
+        self.south = self.north = self.west = self.east = 0.0
+        self.valid = False
+
+    def include(self, lat: float | None, lon: float | None) -> None:
+        if lat is None or lon is None:
+            return
+        if not math.isfinite(lat) or not math.isfinite(lon):
+            return
+        if not self.valid:
+            self.south = self.north = lat
+            self.west = self.east = lon
+            self.valid = True
+            return
+        self.south = min(self.south, lat)
+        self.north = max(self.north, lat)
+        self.west = min(self.west, lon)
+        self.east = max(self.east, lon)
+
+    def include_radius(self, lat: float, lon: float, meters: float | None) -> None:
+        self.include(lat, lon)
+        if not meters:
+            return
+        dlat = _meters_to_lat(meters)
+        dlon = _meters_to_lon(meters, lat)
+        self.include(lat - dlat, lon - dlon)
+        self.include(lat + dlat, lon + dlon)
+
+    def as_payload(self) -> tuple[dict | None, list | None]:
+        if not self.valid:
+            return None, None
+        center = {
+            "lat": (self.south + self.north) / 2,
+            "lon": (self.west + self.east) / 2,
+        }
+        bounds = [[self.south, self.west], [self.north, self.east]]
+        return center, bounds
+
+
+def _extend_view_for_stop(box: _ViewBox, stop: dict) -> None:
+    box.include(stop.get("truth_lat"), stop.get("truth_lon"))
+    for name, method in stop["methods"].items():
+        if not method["show"]:
+            continue
+        kind = method["kind"]
+        if kind == "point":
+            lat = method["lat"]
+            lon = method["lon"]
+            if lat is None or lon is None:
+                continue
+            radius = method["r_max_m"] if name == "C" else method["uncertainty_m"]
+            box.include_radius(lat, lon, radius)
+        elif kind == "line_lat":
+            lat = method["lat"]
+            anchor_lon = stop.get("truth_lon")
+            if lat is not None:
+                box.include(lat, anchor_lon)
+                if anchor_lon is not None:
+                    box.include_radius(lat, anchor_lon, method["half_m"])
+        elif kind == "line_lon":
+            lon = method["lon"]
+            anchor_lat = stop.get("truth_lat")
+            if lon is not None:
+                box.include(anchor_lat, lon)
+                if anchor_lat is not None:
+                    box.include_radius(anchor_lat, lon, method["half_m"])
+
+
+def predicted_chunk_view(stops: list[dict], offset: int, end: int, memory: int) -> tuple[dict | None, list | None]:
+    view_start = max(0, offset - memory + 1)
+    box = _ViewBox()
+    for stop in stops[view_start:end]:
+        _extend_view_for_stop(box, stop)
+    return box.as_payload()
+
+
 def public_stop(stop: dict, global_index: int, total: int) -> dict:
     return {
         "title": stop["title"],
@@ -372,17 +447,26 @@ def public_stop(stop: dict, global_index: int, total: int) -> dict:
     }
 
 
-def stops_chunk(stops: list[dict], offset: int, limit: int) -> dict:
+def stops_chunk(stops: list[dict], offset: int, limit: int, memory: int = 1) -> dict:
     total = len(stops)
     if offset < 0:
         raise ValueError("offset must be >= 0")
+    if memory < 1:
+        raise ValueError("memory must be >= 1")
     limit = max(1, min(limit, MAX_CHUNK_LIMIT))
     end = min(offset + limit, total)
     slice_stops = stops[offset:end]
     items = [
         public_stop(stop, offset + i + 1, total) for i, stop in enumerate(slice_stops)
     ]
-    return {"total": total, "offset": offset, "stops": items}
+    center, bounds = predicted_chunk_view(stops, offset, end, memory)
+    return {
+        "total": total,
+        "offset": offset,
+        "center": center,
+        "bounds": bounds,
+        "stops": items,
+    }
 
 
 def _json_dumps(data: object) -> bytes:
@@ -442,7 +526,7 @@ def serve(stops: list[dict], interactive: bool, memory: int, speed: float) -> No
             if path == "/stops":
                 try:
                     offset, limit = _parse_stops_query(parsed.query)
-                    payload = stops_chunk(stops, offset, limit)
+                    payload = stops_chunk(stops, offset, limit, memory=memory)
                 except ValueError:
                     self.send_error(400)
                     return
