@@ -162,7 +162,7 @@ function applyChunkViewIfNeeded() {
     appliedChunkOffset = off;
     return;
   }
-  map.fitBounds(view.bounds, { padding: [28, 28], maxZoom: 16 });
+  map.fitBounds(view.bounds, { padding: [8, 8], maxZoom: 16 });
   appliedChunkOffset = off;
 }
 
@@ -344,6 +344,8 @@ def _public_method(method: dict, truth_lat: float | None, truth_lon: float | Non
 
 
 _M_PER_DEG_LAT = 111_320.0
+_EARTH_RADIUS_M = 6_371_000.0
+VIEW_ERROR_SCALE = 1.5
 
 
 def _meters_to_lat(meters: float) -> float:
@@ -376,61 +378,111 @@ class _ViewBox:
         self.west = min(self.west, lon)
         self.east = max(self.east, lon)
 
-    def include_radius(self, lat: float, lon: float, meters: float | None) -> None:
-        self.include(lat, lon)
-        if not meters:
-            return
-        dlat = _meters_to_lat(meters)
-        dlon = _meters_to_lon(meters, lat)
-        self.include(lat - dlat, lon - dlon)
-        self.include(lat + dlat, lon + dlon)
-
-    def as_payload(self) -> tuple[dict | None, list | None]:
-        if not self.valid:
-            return None, None
-        center = {
-            "lat": (self.south + self.north) / 2,
-            "lon": (self.west + self.east) / 2,
-        }
-        bounds = [[self.south, self.west], [self.north, self.east]]
-        return center, bounds
+def _parse_error_m(method: dict) -> float | None:
+    raw = method.get("error_m")
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return value
 
 
-def _extend_view_for_stop(box: _ViewBox, stop: dict) -> None:
-    box.include(stop.get("truth_lat"), stop.get("truth_lon"))
-    for name, method in stop["methods"].items():
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlam = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlam / 2) ** 2
+    return 2 * _EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _view_points_for_stop(
+    box: _ViewBox,
+    stop: dict,
+    parsed_errors: list[float],
+    haversine_errors: list[float],
+) -> None:
+    truth_lat = stop.get("truth_lat")
+    truth_lon = stop.get("truth_lon")
+    box.include(truth_lat, truth_lon)
+    for method in stop["methods"].values():
         if not method["show"]:
             continue
+        err = _parse_error_m(method)
+        if err is not None:
+            parsed_errors.append(err)
         kind = method["kind"]
         if kind == "point":
             lat = method["lat"]
             lon = method["lon"]
             if lat is None or lon is None:
                 continue
-            radius = method["r_max_m"] if name == "C" else method["uncertainty_m"]
-            box.include_radius(lat, lon, radius)
+            box.include(lat, lon)
+            if (
+                err is None
+                and truth_lat is not None
+                and truth_lon is not None
+            ):
+                haversine_errors.append(_haversine_m(truth_lat, truth_lon, lat, lon))
         elif kind == "line_lat":
             lat = method["lat"]
-            anchor_lon = stop.get("truth_lon")
             if lat is not None:
-                box.include(lat, anchor_lon)
-                if anchor_lon is not None:
-                    box.include_radius(lat, anchor_lon, method["half_m"])
+                box.include(lat, truth_lon)
         elif kind == "line_lon":
             lon = method["lon"]
-            anchor_lat = stop.get("truth_lat")
             if lon is not None:
-                box.include(anchor_lat, lon)
-                if anchor_lat is not None:
-                    box.include_radius(anchor_lat, lon, method["half_m"])
+                box.include(truth_lat, lon)
+
+
+def _error_scale_bounds(
+    box: _ViewBox,
+    parsed_errors: list[float],
+    haversine_errors: list[float],
+    scale: float,
+) -> tuple[dict | None, list | None]:
+    if not box.valid:
+        return None, None
+    center_lat = (box.south + box.north) / 2
+    center_lon = (box.west + box.east) / 2
+    half_lat_m = (box.north - box.south) / 2 * _M_PER_DEG_LAT
+    half_lon_m = (
+        (box.east - box.west)
+        / 2
+        * _M_PER_DEG_LAT
+        * math.cos(math.radians(center_lat))
+    )
+    h_span = max(half_lat_m, half_lon_m, 0.0)
+    if parsed_errors:
+        error_size = max(parsed_errors)
+    elif haversine_errors:
+        error_size = max(haversine_errors)
+    else:
+        error_size = 0.0
+    view_half_m = scale * max(h_span, error_size / 2)
+    if view_half_m <= 0:
+        return None, None
+    dlat = _meters_to_lat(view_half_m)
+    dlon = _meters_to_lon(view_half_m, center_lat)
+    center = {"lat": center_lat, "lon": center_lon}
+    bounds = [
+        [center_lat - dlat, center_lon - dlon],
+        [center_lat + dlat, center_lon + dlon],
+    ]
+    return center, bounds
 
 
 def predicted_chunk_view(stops: list[dict], offset: int, end: int, memory: int) -> tuple[dict | None, list | None]:
     view_start = max(0, offset - memory + 1)
     box = _ViewBox()
+    parsed_errors: list[float] = []
+    haversine_errors: list[float] = []
     for stop in stops[view_start:end]:
-        _extend_view_for_stop(box, stop)
-    return box.as_payload()
+        _view_points_for_stop(box, stop, parsed_errors, haversine_errors)
+    return _error_scale_bounds(box, parsed_errors, haversine_errors, VIEW_ERROR_SCALE)
 
 
 def public_stop(stop: dict, global_index: int, total: int) -> dict:

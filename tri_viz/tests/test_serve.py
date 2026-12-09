@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 
 from tri_viz.load import load_stops
-from tri_viz.serve import CHUNK_SIZE, predicted_chunk_view, public_stop, stops_chunk
+from tri_viz.serve import CHUNK_SIZE, VIEW_ERROR_SCALE, predicted_chunk_view, public_stop, stops_chunk
 from tri_viz.tests.test_load import HEADER, _row
 
 
@@ -49,6 +49,45 @@ class ServeTests(unittest.TestCase):
         via_chunk = stops_chunk(stops, 0, 10)["stops"][0]
         self.assertEqual(direct["title"], via_chunk["title"])
         self.assertEqual(direct["detail"], via_chunk["detail"])
+
+    def test_chunk_view_ignores_uncertainty_radius(self):
+        stops = self._one_stop_file()
+        bounds = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)["bounds"]
+        self.assertIsNotNone(bounds)
+        south, west = bounds[0]
+        north, east = bounds[1]
+        lat_span_m = (north - south) * 111_320
+        lon_span_m = (east - west) * 111_320 * 0.75
+        self.assertLess(lat_span_m, 2500)
+        self.assertLess(lon_span_m, 2500)
+
+    def test_chunk_view_scales_with_error_m_when_collocated(self):
+        body = "\n".join(
+            _row(
+                m,
+                est_lat="40.69",
+                est_lon="-73.99",
+                truth_lat="40.69",
+                truth_lon="-73.99",
+                uncertainty_m="1000",
+                error_m="50",
+            )
+            for m in "ABC"
+        ) + "\n"
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "estimates.csv"
+            path.write_text(HEADER + "\n" + body, encoding="utf-8")
+            stops = load_stops(path)
+        bounds = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)["bounds"]
+        self.assertIsNotNone(bounds)
+        south, _ = bounds[0]
+        north, _ = bounds[1]
+        lat_span_m = (north - south) * 111_320
+        expected = 2 * VIEW_ERROR_SCALE * (50 / 2)
+        self.assertAlmostEqual(lat_span_m, expected, delta=15)
 
     def test_chunk_view_center_is_bounds_midpoint(self):
         stops = self._one_stop_file()
