@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from tri_viz.cli import resolve_mode
-from tri_viz.load import format_detail, kind_of, load_stops, title_time
+from tri_viz.load import format_detail, kind_of, load_stops, methods_present, resolve_methods, title_time
 
 HEADER = (
     "source_file,line_no,captured_time,technology,plmn,gci_hex,tac,pci,"
@@ -136,10 +136,11 @@ class LoadTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing columns: method"):
             self._stops(_row("A") + "\n", header=header)
 
-    def test_rejects_extra_header_column(self):
+    def test_allows_extra_header_column(self):
         header = HEADER + ",extra"
-        with self.assertRaisesRegex(ValueError, "unexpected columns: extra"):
-            self._stops(_row("A") + "\n", header=header)
+        stops = self._stops(_row("A") + "\n", header=header, load_methods=("A",))
+        self.assertEqual(len(stops), 1)
+        self.assertEqual(stops[0]["rows"]["A"].get("extra"), "")
 
     def test_rejects_missing_method(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +191,31 @@ class LoadTests(unittest.TestCase):
         self.assertEqual(len(stops), 2)
         self.assertEqual(stops[0]["captured_time"], "2026-12-02T20:00:00.000")
         self.assertEqual(stops[1]["captured_time"], "2026-12-02T22:00:00.000")
+
+    def test_discovers_a_plus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "estimates_A.csv").write_text(HEADER + "\n" + _row("A") + "\n", encoding="utf-8")
+            (run_dir / "estimates_A+.csv").write_text(
+                HEADER + "\n" + _row("A+", est_lat="41.0", est_lon="-73.98") + "\n",
+                encoding="utf-8",
+            )
+            present = methods_present(run_dir)
+            self.assertEqual(present, ("A", "A+"))
+            stops = load_stops(run_dir, ("A", "A+"))
+            self.assertTrue(stops[0]["methods"]["A+"]["show"])
+            (run_dir / "estimates_A+.csv").write_text(
+                HEADER + "\n" + _row("A+") + "\n",
+                encoding="utf-8",
+            )
+            stops_same = load_stops(run_dir, ("A", "A+"))
+            self.assertFalse(stops_same[0]["methods"]["A+"]["show"])
+
+    def test_resolve_a_plus_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "estimates_A+.csv").write_text(HEADER + "\n" + _row("A+") + "\n")
+            self.assertEqual(resolve_methods(run_dir, "A+"), ("A+",))
 
     def test_equal_time_keeps_file_order(self):
         first = _row("A", source_file="a.csv", line_no="1", captured_time="2026-12-02T20:00:00.000")

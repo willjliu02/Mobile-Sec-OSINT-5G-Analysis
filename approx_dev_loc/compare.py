@@ -16,7 +16,7 @@ from approx_dev_loc.geo import haversine_m
 from approx_dev_loc.metrics import _percentile
 from approx_dev_loc.usage_text import COMPARE_OUTPUT_HELP, READ_APPROX_OUTPUTS
 
-_ESTIMATE_FILE = re.compile(r"^estimates_([A-Z])\.csv$", re.IGNORECASE)
+_ESTIMATE_FILE = re.compile(r"^estimates_([A-Z]\+?)\.csv$", re.IGNORECASE)
 _TIE_M = 1.0
 _SCORE_SCALE_M = 250.0
 _NA = "n/a"
@@ -377,6 +377,7 @@ def compare_paired(
 
 
 _METHOD_LETTERS = frozenset("ABCR")
+_OPERAND_METHOD = re.compile(r"^[A-Za-z]\+?$")
 
 
 @dataclass(frozen=True)
@@ -397,8 +398,10 @@ class ComparisonPairSpec:
 def parse_operand(raw: str) -> CompareOperand:
     if ":" in raw:
         path_part, suffix = raw.rsplit(":", 1)
-        if len(suffix) == 1 and suffix.upper() in _METHOD_LETTERS:
-            return CompareOperand(Path(path_part), suffix.upper())
+        if _OPERAND_METHOD.match(suffix):
+            upper = suffix.upper()
+            if upper in _METHOD_LETTERS or upper in ("A+", "B+", "C+", "R+"):
+                return CompareOperand(Path(path_part), upper)
     return CompareOperand(Path(raw), None)
 
 

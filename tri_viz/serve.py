@@ -49,7 +49,14 @@ _PAGE = """<!DOCTYPE html>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const CFG = __CFG__;
-const COLORS = { A: "#1a73e8", B: "#e37400", C: "#7b1fa2", R: "#0d9488", truth: "#1b8a3e" };
+const COLORS = {
+  A: "#1a73e8", "A+": "#8ab4f8",
+  B: "#e37400", "B+": "#f9ab00",
+  C: "#7b1fa2", "C+": "#ce93d8",
+  R: "#0d9488", "R+": "#5eead4",
+  truth: "#1b8a3e", default: "#888888"
+};
+function methodColor(name) { return COLORS[name] || COLORS.default; }
 let STOPS = [];
 const loadedChunks = new Set();
 const loadingChunks = new Map();
@@ -70,11 +77,15 @@ CFG.legend.forEach(function (line) {
   const swatch = document.createElement("span");
   swatch.className = "swatch";
   const color = line.startsWith("green") ? COLORS.truth
+    : line.startsWith("sky") ? COLORS["A+"]
+    : line.startsWith("gold") ? COLORS["B+"]
+    : line.startsWith("lavender") ? COLORS["C+"]
+    : line.startsWith("mint") ? COLORS["R+"]
     : line.startsWith("blue") ? COLORS.A
     : line.startsWith("orange") ? COLORS.B
     : line.startsWith("purple") ? COLORS.C
     : line.startsWith("teal") ? COLORS.R
-    : "#555";
+    : COLORS.default;
   swatch.style.background = color;
   if (line.startsWith("line")) { swatch.style.borderRadius = "0"; swatch.style.height = "3px"; }
   row.appendChild(swatch);
@@ -168,10 +179,10 @@ function applyChunkViewIfNeeded() {
 }
 
 function drawMethod(method, truth, fade) {
-  const color = COLORS[method.name];
+  const color = methodColor(method.name);
   const style = { color: color, weight: 2, opacity: fade };
   if (method.kind === "point") {
-    if (method.name === "C" && method.r_max_m) {
+    if ((method.name === "C" || method.name === "C+") && method.r_max_m) {
       const outer = circleRing(method.lat, method.lon, method.r_max_m);
       const rings = method.r_min_m ? [outer, circleRing(method.lat, method.lon, method.r_min_m).reverse()] : [outer];
       add(L.polygon(rings, Object.assign({ fillColor: color, fillOpacity: 0.15 * fade }, style)));

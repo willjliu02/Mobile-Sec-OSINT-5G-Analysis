@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from approx_dev_loc.attribution import utc_now_iso, write_attribution
-from approx_dev_loc.estimate import all_estimates, estimate_r, score_row
+from approx_dev_loc.estimate import all_estimates, estimate_a, estimate_b, estimate_c, estimate_r, score_row
+from approx_dev_loc.stateful import apply_stateful
 from approx_dev_loc.resolve import resolve
 from approx_dev_loc.io_util import atomic_write_json, fsync_path, truncate_partial_csv_to_last_newline
 from approx_dev_loc.metrics import compute_metrics, compute_metrics_from_paths, write_metrics
@@ -21,11 +22,14 @@ from approx_dev_loc.opencellid import (
     sha256_file,
 )
 from approx_dev_loc.output import (
+    STATEFUL_METHODS,
     append_observation_estimate_rows,
     estimate_path,
     observation_to_csv_rows,
+    stateful_observation_to_csv_rows,
     write_method_estimates,
     write_radio_index,
+    write_stateful_estimates,
 )
 from approx_dev_loc.shutdown import install_handlers, stop_requested, stop_signum
 from approx_dev_loc.traces import (
@@ -79,6 +83,9 @@ def clear_run_state(out_dir: Path) -> None:
     ):
         (out_dir / name).unlink(missing_ok=True)
     for method in ("A", "B", "C", "R"):
+        (out_dir / f"estimates_{method}.csv").unlink(missing_ok=True)
+        (out_dir / f"estimates_{method}.csv.partial").unlink(missing_ok=True)
+    for method in STATEFUL_METHODS:
         (out_dir / f"estimates_{method}.csv").unlink(missing_ok=True)
         (out_dir / f"estimates_{method}.csv.partial").unlink(missing_ok=True)
 
@@ -316,6 +323,26 @@ def _run_body(
     metrics = compute_metrics_from_paths([est_finals[m] for m in ("A", "B", "C")])
     if est_r_final.is_file():
         metrics["gap"] = compute_metrics(est_r_final)
+
+    stateful_metrics: dict[str, dict] = {}
+    plus_estimators = {
+        "A+": lambda ob: estimate_a(index, ob),
+        "B+": lambda ob: estimate_b(index, ob),
+        "C+": lambda ob: estimate_c(index, ob),
+        "R+": lambda ob: estimate_r(radio_table, ob),
+    }
+    for plus_method in STATEFUL_METHODS:
+        snaps = [plus_estimators[plus_method](ob) for ob in observations]
+        stateful_rows = apply_stateful(observations, snaps, plus_method)
+        csv_rows: list[dict] = []
+        for ob, er in zip(observations, stateful_rows):
+            csv_rows.extend(stateful_observation_to_csv_rows(ob, [er]))
+        out_path = estimate_path(output, plus_method)
+        write_stateful_estimates(out_path, csv_rows)
+        stateful_metrics[plus_method] = compute_metrics(out_path)
+    if stateful_metrics:
+        metrics["stateful"] = stateful_metrics
+
     write_metrics(metrics_path, metrics)
     write_attribution(
         attr_path,

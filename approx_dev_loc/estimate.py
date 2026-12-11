@@ -331,7 +331,12 @@ def score_row(er: EstimateRow, obs: Observation) -> tuple[float | None, bool | N
         return None, None
     err = haversine_m(er.est_lat, er.est_lon, obs.latitude, obs.longitude)
     inside = None
-    if er.uncertainty_m is not None:
+    if er.method == "C+":
+        if er.r_max_m is not None:
+            inside = er.r_min_m <= err <= er.r_max_m if er.r_min_m is not None else err <= er.r_max_m
+        elif er.uncertainty_m is not None:
+            inside = err <= er.uncertainty_m
+    elif er.uncertainty_m is not None:
         inside = err <= er.uncertainty_m
     elif er.method == "C" and er.r_max_m is not None:
         inside = er.r_min_m <= err <= er.r_max_m if er.r_min_m is not None else err <= er.r_max_m
