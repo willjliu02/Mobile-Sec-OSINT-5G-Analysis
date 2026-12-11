@@ -38,8 +38,8 @@ Observation dedup key: `(source_file, modem_timestamp_ms, gci_hex)`. OpenCelliD 
 | 4 | Index build | Used after `eci`/`tac` known |
 | 5a | `_bind_serving_keys` | Serving triple → `eci`, `tac` |
 | 5b | `resolve` pass loop | Coordinates for keys (incl. heard-only PCI) |
-| 6 | `write_radio_index`, `estimate_r`, `gap_estimates.csv` | Per-obs R |
-| 7 | `all_estimates` → `estimates.csv` | B uses `neighbors` with GCI only |
+| 6 | `write_radio_index`, `estimate_r`, `estimates_R.csv` | Per-obs R |
+| 7 | `all_estimates` → `estimates_A/B/C.csv` | B uses `neighbors` with GCI only |
 
 ### Trace file split
 
@@ -144,7 +144,7 @@ Coordinates and table entries only increase; each productive pass adds ≥1 bind
 
 #### Pipeline placement ([pipeline.py](../pipeline.py))
 
-After `load_mcc_index`, before A/B/C resume loop: `resolve` → `write_radio_index`, `estimate_r` for all observations → `write_gap_estimates`. Re-run on resume (deterministic; no checkpoint stage). After A/B/C: `metrics["gap"] = compute_metrics(gap_estimates.csv)` merged into `metrics.json` without changing existing `global` / `groups`.
+After `load_mcc_index`, before A/B/C resume loop: `resolve` → `write_radio_index`, `estimate_r` for all observations → `estimates_R.csv`. Re-run on resume (deterministic; no checkpoint stage). After A/B/C: `metrics["gap"] = compute_metrics(estimates_R.csv)` merged into `metrics.json` without changing existing `global` / `groups`.
 
 ### Neighbor linkage decision table
 
@@ -169,13 +169,13 @@ Exact `(radio, mcc, mnc, tac, gci)` on `Observation.neighbors`. Does not read `h
 
 ### Per-observation flow
 
-**Gap path:** `estimate_r(radio, obs)` → `score_row` → one row in `gap_estimates.csv` (`ESTIMATE_FIELDS` in [output.py](../output.py)).
+**Gap path:** `estimate_r(radio, obs)` → `score_row` → one row in `estimates_R.csv` (`ESTIMATE_FIELDS` in [output.py](../output.py)).
 
-**Classic path:** `all_estimates(index, obs)` → three `EstimateRow` → `score_row` each → append `estimates.csv.partial`.
+**Classic path:** `all_estimates(index, obs)` → three `EstimateRow` → `score_row` each → append `estimates_{A,B,C}.csv.partial`.
 
 ## 4. What the methods are
 
-Each observation: **three** rows in `estimates.csv` (A, B, C) plus **one** row in `gap_estimates.csv` (R).
+Each observation: **one** row each in `estimates_A.csv`, `estimates_B.csv`, `estimates_C.csv`, and `estimates_R.csv`.
 
 ### Method A — serving-cell proxy
 
@@ -231,13 +231,13 @@ Haversine to truth. A/B/R: `inside_range` when `error_m <= uncertainty_m` if set
 
 ## 5. What is output
 
-### `estimates.csv`
+### `estimates_A.csv`, `estimates_B.csv`, `estimates_C.csv`
 
-Unchanged schema; three rows per observation (A, B, C).
+Same schema as before; one row per observation per file.
 
-### `gap_estimates.csv`
+### `estimates_R.csv`
 
-Same columns as `estimates.csv`; `method` always `R`; one row per observation.
+Same columns; `method` always `R`; one row per observation.
 
 ### `radio_index.csv`
 
@@ -261,7 +261,7 @@ Columns: `plmn`, `earfcn`, `pci`, `eci`, `tac`, `lat`, `lon`, `range_m`, `sample
 ### Other files
 
 - `observations.jsonl`: includes `heard`, `earfcn`.
-- `clear_run_state` removes `radio_index.csv`, `gap_estimates.csv`.
+- `clear_run_state` removes `radio_index.csv` and all `estimates_{A,B,C,R}.csv` (and legacy combined names).
 - `ATTRIBUTION.txt`, `checkpoint.json`: unchanged.
 
 ## 6. How to view it
@@ -270,7 +270,7 @@ Overview: plain-language reading of outputs.
 
 Audit **A/B/C:**
 
-1. Filter `estimates.csv` by `method` and `lookup_status`.
+1. Filter each `estimates_{method}.csv` by `lookup_status`.
 2. A/B hits: `est_lat`/`est_lon` vs database / variant.
 3. B: `match_note` cells/misses/max_km.
 4. C: `r_min_m`/`r_max_m` vs TA.
@@ -281,7 +281,7 @@ Audit **R and radio table:**
 
 7. Rebuild linkage from `radio_index.csv` sources: serving → opencellid → cosite → coheard.
 8. Check `filled_pass` on keys filled in later passes (co-heard chaining).
-9. Recompute R centroid from `radio_index` coords + weights for one `gap_estimates` row.
+9. Recompute R centroid from `radio_index` coords + weights for one `estimates_R.csv` row.
 10. Confirm R `inside_range` uses `uncertainty_m`, not TA ring.
 11. Same observation: B `single_cell`/`no_cells` vs R `match_note` `cells=`.
 12. Evaluate `metrics.gap` with `gps_quality == strict` in gap `groups`.

@@ -84,9 +84,9 @@ class TestResume(unittest.TestCase):
 
             code = run(traces=traces, output=out, token=None, restart=False, cache=cache)
             self.assertEqual(code, 0)
-            est = out / "estimates.csv"
-            self.assertTrue(est.is_file())
-            text = est.read_text(encoding="utf-8")
+            est_a = out / "estimates_A.csv"
+            self.assertTrue(est_a.is_file())
+            text = est_a.read_text(encoding="utf-8")
             self.assertIn("est_lat", text)
             self.assertIn("40.72", text)
 

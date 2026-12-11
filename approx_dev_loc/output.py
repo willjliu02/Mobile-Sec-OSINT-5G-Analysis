@@ -1,8 +1,21 @@
-"""estimates.csv schema and writing."""
+"""Per-method estimate CSV schema and writing."""
 from __future__ import annotations
 
 import csv
 from pathlib import Path
+
+METHOD_LETTERS = ("A", "B", "C", "R")
+
+
+def estimate_csv_name(method: str, *, partial: bool = False) -> str:
+    if method not in METHOD_LETTERS:
+        raise ValueError(f"invalid method {method!r}")
+    suffix = ".csv.partial" if partial else ".csv"
+    return f"estimates_{method}{suffix}"
+
+
+def estimate_path(out_dir: Path, method: str, *, partial: bool = False) -> Path:
+    return out_dir / estimate_csv_name(method, partial=partial)
 
 ESTIMATE_FIELDS = [
     "source_file",
@@ -125,7 +138,7 @@ def write_radio_index(path: Path, radio: dict) -> None:
         w.writerows(rows)
 
 
-def write_gap_estimates(path: Path, rows: list[dict]) -> None:
+def write_method_estimates(path: Path, rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=ESTIMATE_FIELDS)
@@ -133,10 +146,15 @@ def write_gap_estimates(path: Path, rows: list[dict]) -> None:
         w.writerows(rows)
 
 
-def append_estimate_rows(path: Path, rows: list[dict]) -> None:
+def append_estimate_row(path: Path, row: dict) -> None:
     ensure_estimate_header(path)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=ESTIMATE_FIELDS)
-        for row in rows:
-            w.writerow(row)
+        w.writerow(row)
         f.flush()
+
+
+def append_observation_estimate_rows(out_dir: Path, rows: list[dict], *, partial: bool = True) -> None:
+    for row in rows:
+        method = row["method"]
+        append_estimate_row(estimate_path(out_dir, method, partial=partial), row)

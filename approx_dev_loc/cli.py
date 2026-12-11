@@ -30,7 +30,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         required=True,
-        help="Writable directory for estimates.csv, metrics.json, and checkpoint files",
+        help=(
+            "Writable directory for estimates_A/B/C/R.csv, radio_index.csv, "
+            "metrics.json, and checkpoint files"
+        ),
     )
     p.add_argument(
         "--cache",

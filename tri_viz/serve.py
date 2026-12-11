@@ -49,7 +49,7 @@ _PAGE = """<!DOCTYPE html>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const CFG = __CFG__;
-const COLORS = { A: "#1a73e8", B: "#e37400", C: "#7b1fa2", truth: "#1b8a3e" };
+const COLORS = { A: "#1a73e8", B: "#e37400", C: "#7b1fa2", R: "#0d9488", truth: "#1b8a3e" };
 let STOPS = [];
 const loadedChunks = new Set();
 const loadingChunks = new Map();
@@ -73,6 +73,7 @@ CFG.legend.forEach(function (line) {
     : line.startsWith("blue") ? COLORS.A
     : line.startsWith("orange") ? COLORS.B
     : line.startsWith("purple") ? COLORS.C
+    : line.startsWith("teal") ? COLORS.R
     : "#555";
   swatch.style.background = color;
   if (line.startsWith("line")) { swatch.style.borderRadius = "0"; swatch.style.height = "3px"; }

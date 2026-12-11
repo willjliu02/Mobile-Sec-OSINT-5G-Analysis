@@ -15,6 +15,8 @@ HEADER = (
     "candidate_count,truth_lat,truth_lon,gps_quality,error_m,inside_range"
 )
 
+METHOD_COL = HEADER.split(",").index("method")
+
 
 def _row(method, **overrides) -> str:
     fields = {
@@ -50,11 +52,25 @@ def _row(method, **overrides) -> str:
 
 
 class LoadTests(unittest.TestCase):
-    def _stops(self, body: str, header: str = HEADER):
+    def _write_run(self, run_dir: Path, body: str, header: str = HEADER) -> tuple[str, ...]:
+        by_method: dict[str, list[str]] = {}
+        for ln in body.strip().split("\n"):
+            if not ln.strip():
+                continue
+            letter = ln.split(",")[METHOD_COL]
+            by_method.setdefault(letter, []).append(ln)
+        for letter, rows in by_method.items():
+            (run_dir / f"estimates_{letter}.csv").write_text(
+                header + "\n" + "\n".join(rows) + "\n", encoding="utf-8"
+            )
+        return tuple(m for m in "ABCR" if (run_dir / f"estimates_{m}.csv").is_file())
+
+    def _stops(self, body: str, header: str = HEADER, load_methods: tuple[str, ...] | None = None):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "estimates.csv"
-            path.write_text(header + "\n" + body, encoding="utf-8")
-            return load_stops(path)
+            run_dir = Path(tmp)
+            present = self._write_run(run_dir, body, header=header)
+            letters = load_methods if load_methods is not None else present
+            return load_stops(run_dir, letters)
 
     def test_groups_trio_and_hides_identical_b(self):
         stops = self._stops("\n".join(_row(m) for m in "ABC") + "\n")
@@ -110,10 +126,10 @@ class LoadTests(unittest.TestCase):
 
     def test_empty_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "estimates.csv"
-            path.write_text(HEADER + "\n", encoding="utf-8")
+            run_dir = Path(tmp)
+            (run_dir / "estimates_A.csv").write_text(HEADER + "\n", encoding="utf-8")
             with self.assertRaises(ValueError):
-                load_stops(path)
+                load_stops(run_dir, ("A",))
 
     def test_rejects_missing_header_column(self):
         header = ",".join(name for name in HEADER.split(",") if name != "method")
@@ -126,8 +142,19 @@ class LoadTests(unittest.TestCase):
             self._stops(_row("A") + "\n", header=header)
 
     def test_rejects_missing_method(self):
-        with self.assertRaisesRegex(ValueError, "missing method"):
-            self._stops("\n".join(_row(m) for m in "AB") + "\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            self._write_run(run_dir, "\n".join([_row("A"), _row("C")]) + "\n")
+            (run_dir / "estimates_B.csv").write_text(HEADER + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing method"):
+                load_stops(run_dir, ("A", "B", "C"))
+
+    def test_rejects_method_cell_vs_filename(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            (run_dir / "estimates_A.csv").write_text(HEADER + "\n" + _row("B") + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "disagrees with"):
+                load_stops(run_dir, ("A",))
 
     def test_rejects_duplicate_method(self):
         body = "\n".join([_row("A"), _row("A", lookup_status="miss"), _row("C")]) + "\n"
