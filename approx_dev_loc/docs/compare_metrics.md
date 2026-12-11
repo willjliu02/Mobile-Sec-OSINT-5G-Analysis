@@ -35,6 +35,30 @@ Each block is titled `=== run1:A vs run2:R — gps_quality=strict ===` (labels a
 
 Paired-observation rows (`paired:…`) are properties of the **pair** of columns. They are shown in the **right** column with `—` on the left and `—` in **Δ** (not a difference of two run-level counts).
 
+Other metric rows sit above that block. The composite **score** is always **last**, below a **second horizontal rule**, so it is easy to spot as the single headline number for that table.
+
+---
+
+## Composite score (read this first)
+
+The **score** row is the main summary for a column. It is not the same as **success_rate** or **median_residual_m**.
+
+**Formula** (over every row in the slice that counts as an **attempt**):
+
+\[
+\text{score} = 100 \times \frac{1}{\text{attempts}} \sum_i e^{-\text{residual}_i / 250}
+\]
+
+Each **success** adds a closeness term between 0 and 1. Each **miss** or **unavailable** adds **0**. So score mixes **coverage** (how often you produce an estimate) with **closeness** (how small residuals are when you do).
+
+**Higher `success_rate` does not always mean higher score.** You can gain many new successes that are still far from GPS; they raise the hit count but each adds only a small \(e^{-\text{residual}/250}\). A column with fewer misses can still score lower if its successful estimates are worse on average than the other column.
+
+**Example (cross-method on the girik walk):** comparing `girik_walk_out:B` to `girik_post_neighbor_resolve:R`, R often shows much higher **success_rate** (more hits, fewer misses) but **lower score** than B. R fills samples B missed (~45 gained estimates), yet **mean_residual_m** and **median_residual_m** on successes are larger for R, and on shared successes R is farther from truth more often than closer (`paired:run2_farther` vs `paired:run2_closer`). B’s mix of many moderate hits plus zeros from misses can beat R’s higher coverage with worse typical error.
+
+**Cross-method compares:** only treat **score** as comparable when both columns use the same kind of residual (point error for A/B/R; ring miss distance for C). Do not rank C’s score against A’s as if they were the same yardstick.
+
+**In the table:** use the **Δ** column on the **score** row for run2−run1 (there is no separate score-delta row).
+
 ---
 
 ## Per-slice summary rows
@@ -69,7 +93,7 @@ No GPS truth and no `error_m`; omitted from **attempts** and all rates below.
 
 ### score
 
-0–100 composite over **attempts**: each success contributes `exp(-residual_m / 250)`; miss and unavailable contribute 0; then `100 × mean`. Higher is better. Comparable across runs of the **same** method only (C uses ring residual).
+Composite **0–100** headline for the column. See [Composite score (read this first)](#composite-score-read-this-first). Printed **below the second rule line** at the bottom of each table. **Δ** on this row is run2 score minus run1 score. Not comparable across different residual types (e.g. do not read C vs A as a fair race without context).
 
 ### mean_residual_m
 
@@ -126,10 +150,6 @@ Among rows with `lookup_status` hit or ambiguous: fraction with `pci_mismatch` t
 ### match_variant_hits:<name>
 
 Count of hits (hit or ambiguous) with `match_variant` equal to `<name>` (e.g. `exact`, `none`). One table row per variant seen in either run. Integer count, not a rate.
-
-### score_delta_run2_minus_run1
-
-Only when two runs are present: `score` in run 2 minus `score` in run 1. Same as the **Δ** column for **score**, repeated as its own row for clarity.
 
 ---
 

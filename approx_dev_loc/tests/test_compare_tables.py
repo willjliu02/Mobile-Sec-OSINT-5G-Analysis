@@ -69,12 +69,23 @@ class TestCompareTables(unittest.TestCase):
             "pci_mismatch_rate_hits": 1.0,
             "match_variant_hits": {"exact": 1},
         }
-        rows = build_metric_table_rows(summary, summary, None)
-        labels = [r[0] for r in rows]
+        body, footer = build_metric_table_rows(summary, summary, None)
+        labels = [r[0] for r in body] + [r[0] for r in footer]
         for key in METRIC_ROWS:
             self.assertIn(key, labels)
         self.assertIn("match_variant_hits:exact", labels)
-        self.assertIn("score_delta_run2_minus_run1", labels)
+        self.assertEqual(footer[0][0], "score")
+        self.assertEqual(labels[-1], "score")
+
+    def test_ascii_table_double_separator_for_footer(self):
+        text = _ascii_table(
+            ["metric", "a"],
+            [["attempts", "1"]],
+            footer_rows=[["score", "50.00"]],
+        )
+        lines = text.splitlines()
+        sep_lines = [ln for ln in lines if set(ln.replace(" ", "")) == {"-"}]
+        self.assertEqual(len(sep_lines), 2)
 
     def test_delta_column_on_differing_scores(self):
         s1 = {"score": 50.0, "attempts": 1, "successes": 1, "misses": 0, "unavailable": 0}
@@ -108,7 +119,8 @@ class TestCompareTables(unittest.TestCase):
             self.assertIn("vs", out)
             self.assertIn(":A", out)
             self.assertIn("attempts", out)
-            self.assertIn("score_delta_run2_minus_run1", out)
+            self.assertIn("\nscore", out)
+            self.assertGreaterEqual(out.count("-----"), 2)
             self.assertIn("paired:keys_common", out)
 
 

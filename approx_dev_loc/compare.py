@@ -30,7 +30,6 @@ METRIC_ROWS: tuple[str, ...] = (
     "excluded",
     "success_rate",
     "no_estimate_rate",
-    "score",
     "mean_residual_m",
     "median_residual_m",
     "p90_residual_m",
@@ -618,15 +617,29 @@ def _metric_delta(key: str, left: int | float | None, right: int | float | None)
     return _DASH
 
 
-def _ascii_table(headers: list[str], rows: list[list[str]]) -> str:
+def _ascii_table(
+    headers: list[str],
+    rows: list[list[str]],
+    footer_rows: list[list[str]] | None = None,
+) -> str:
     widths = [len(h) for h in headers]
     for row in rows:
         for i, cell in enumerate(row):
             widths[i] = max(widths[i], len(cell))
+    if footer_rows:
+        for row in footer_rows:
+            for i, cell in enumerate(row):
+                widths[i] = max(widths[i], len(cell))
     sep = "  ".join("-" * w for w in widths)
     head = "  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))
-    body = ["  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows]
-    return "\n".join([head, sep, *body])
+
+    def fmt(row: list[str]) -> str:
+        return "  ".join(row[i].ljust(widths[i]) for i in range(len(headers)))
+
+    lines = [head, sep, *[fmt(row) for row in rows]]
+    if footer_rows:
+        lines.extend([sep, *[fmt(row) for row in footer_rows]])
+    return "\n".join(lines)
 
 
 def _slice_order(slice_keys: list[str]) -> list[str]:
@@ -662,30 +675,34 @@ def build_metric_table_rows(
     sum_first: dict | None,
     sum_second: dict | None,
     paired: dict | None,
-) -> list[list[str]]:
-    """Build table body: [metric, run1, run2, delta] or [metric, run] when one side."""
+) -> tuple[list[list[str]], list[list[str]]]:
+    """Return (body rows, footer rows). Footer holds composite score."""
     two_runs = sum_first is not None and sum_second is not None
     rows: list[list[str]] = []
 
-    def triple(key: str, v1: int | float | None, v2: int | float | None) -> None:
+    def triple(
+        key: str,
+        v1: int | float | None,
+        v2: int | float | None,
+        *,
+        delta_key: str | None = None,
+    ) -> list[str]:
+        dk = delta_key or key
         if two_runs:
-            rows.append(
-                [
-                    key,
-                    _format_metric_value(key, v1),
-                    _format_metric_value(key, v2),
-                    _metric_delta(key, v1, v2),
-                ]
-            )
-        elif sum_second is not None:
-            rows.append([key, _format_metric_value(key, v2)])
-        else:
-            rows.append([key, _format_metric_value(key, v1)])
+            return [
+                key,
+                _format_metric_value(key, v1),
+                _format_metric_value(key, v2),
+                _metric_delta(dk, v1, v2),
+            ]
+        if sum_second is not None:
+            return [key, _format_metric_value(key, v2)]
+        return [key, _format_metric_value(key, v1)]
 
     for key in METRIC_ROWS:
         v1 = sum_first.get(key) if sum_first else None
         v2 = sum_second.get(key) if sum_second else None
-        triple(key, v1, v2)
+        rows.append(triple(key, v1, v2))
 
     for variant in _match_variant_names(sum_first, sum_second):
         row_key = f"match_variant_hits:{variant}"
@@ -693,19 +710,7 @@ def build_metric_table_rows(
         hits2 = (sum_second or {}).get("match_variant_hits") or {}
         v1 = hits1.get(variant) if sum_first else None
         v2 = hits2.get(variant) if sum_second else None
-        triple(row_key, v1, v2)
-
-    if two_runs:
-        s1 = sum_first.get("score") if sum_first else None
-        s2 = sum_second.get("score") if sum_second else None
-        rows.append(
-            [
-                "score_delta_run2_minus_run1",
-                _format_metric_value("score", s1),
-                _format_metric_value("score", s2),
-                _metric_delta("score_delta_run2_minus_run1", s1, s2),
-            ]
-        )
+        rows.append(triple(row_key, v1, v2))
 
     if paired and two_runs:
         for display_key, internal_key in PAIRED_ROW_KEYS:
@@ -713,7 +718,18 @@ def build_metric_table_rows(
             formatted = _format_paired_value(internal_key, val)
             rows.append([display_key, _DASH, formatted, _DASH])
 
-    return rows
+    footer: list[list[str]] = []
+    s1 = sum_first.get("score") if sum_first else None
+    s2 = sum_second.get("score") if sum_second else None
+    footer.append(
+        triple(
+            "score",
+            s1,
+            s2,
+            delta_key="score",
+        )
+    )
+    return rows, footer
 
 
 def format_method_slice_table(
@@ -724,14 +740,14 @@ def format_method_slice_table(
     label_first: str,
     label_second: str,
 ) -> str:
-    body = build_metric_table_rows(sum_first, sum_second, paired)
+    body, footer = build_metric_table_rows(sum_first, sum_second, paired)
     if sum_first is not None and sum_second is not None:
         headers = ["metric", _short_run_label(label_first), _short_run_label(label_second), "Δ (run2−run1)"]
     elif sum_second is not None:
         headers = ["metric", _short_run_label(label_second)]
     else:
         headers = ["metric", _short_run_label(label_first)]
-    return _ascii_table(headers, body)
+    return _ascii_table(headers, body, footer_rows=footer)
 
 
 def _comparison_title(item: dict, slice_key: str) -> str:

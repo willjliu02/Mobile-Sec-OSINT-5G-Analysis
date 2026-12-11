@@ -46,8 +46,8 @@ Operands:  LEFT  RIGHT  where each is RUN_DIR or RUN_DIR:METHOD (METHOD = A, B, 
   Left has : only   expand — that method vs every method file on the right
   Right has : only  expand — every method file on the left vs that method
 
-ASCII tables: metric rows, run:METHOD columns, Δ (right − left). One table per
-comparison and slice (strict GPS first, then all_rows).
+ASCII tables: metric rows, run:METHOD columns, Δ (right − left). Composite score
+is the last row, below a second rule line. One table per comparison and slice.
 
 Full metric glossary: approx_dev_loc/docs/compare_metrics.md
 Use --json for scripting (--first-label / --second-label rename directories).
