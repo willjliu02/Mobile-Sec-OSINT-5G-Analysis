@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import statistics
 import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlparse
 
 from approx_dev_loc.gnss import load_gps_fixes
 from tri_viz.load import METHOD_ORDER
@@ -292,5 +294,38 @@ def write_walk(
     return out, payload
 
 
-def open_in_browser(path: Path) -> None:
-    webbrowser.open(path.resolve().as_uri())
+def serve_walk(path: Path, open_browser: bool = True) -> None:
+    """Serve walk.html from localhost until Ctrl-C.
+
+    OpenStreetMap's tile servers reject requests without a Referer (HTTP 403), and a page
+    opened as file:// sends none, so the page has to come from an http:// origin.
+    """
+    html = path.read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if urlparse(self.path).path not in ("/", "/" + WALK_FILENAME):
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html)))
+            self.end_headers()
+            try:
+                self.wfile.write(html)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, fmt: str, *args) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    host, port = server.server_address
+    url = f"http://{host}:{port}/"
+    print(f"{url}  (Ctrl-C to stop)", flush=True)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()

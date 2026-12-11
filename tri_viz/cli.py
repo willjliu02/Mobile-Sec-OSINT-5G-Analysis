@@ -8,7 +8,7 @@ from pathlib import Path
 from tri_viz.legend import format_legend
 from tri_viz.load import load_stops, methods_present, resolve_methods
 from tri_viz.serve import serve
-from tri_viz.walk import open_in_browser, write_walk
+from tri_viz.walk import serve_walk, write_walk
 
 DEFAULT_ROOT = Path("approx_outputs")
 
@@ -134,7 +134,10 @@ def _run_walk(run: Path, stops: list[dict], gnss: list[Path] | None, open_browse
         print(f"  {name}: hits {s['hits']}/{s['total']}  median error {med}", flush=True)
     print(out, flush=True)
     if open_browser:
-        open_in_browser(out)
+        try:
+            serve_walk(out)
+        except KeyboardInterrupt:
+            return 130
     return 0
 
 
