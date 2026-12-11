@@ -39,17 +39,11 @@ Deeper algorithms: approx_dev_loc/docs/overview.md and methods.md
 """.strip()
 
 COMPARE_OUTPUT_HELP = """
-This command prints
-  Pairs estimates_X.csv with the same letter in both run directories (A vs A, B vs B, …).
-  Methods only in one run (e.g. R) get a single-run summary, not a cross-run delta.
+This command prints ASCII tables (metric rows, run columns, optional Δ run2−run1).
+  One table per method and slice (strict GPS first, then all_rows).
+  Pairs estimates_X.csv by letter (A vs A, B vs B, …).
 
-  Per method and slice: strict GPS first (when present), then all rows.
-    attempts, successes, misses, unavailable, score (0–100), median/p90 residual.
-    Residual is point distance for A/B/R; ring distance outside r_min_m/r_max_m for C.
-
-  Score delta (second run minus first) — positive means the second run scored higher.
-  Paired observations (same source_file, modem_timestamp_ms, gci_hex):
-    second closer / farther / tie within 1 m; estimates gained or lost in second run only.
+  Every metric is defined in: approx_dev_loc/docs/compare_metrics.md
 
   Use --json to write the same numbers for scripting.
 """.strip()

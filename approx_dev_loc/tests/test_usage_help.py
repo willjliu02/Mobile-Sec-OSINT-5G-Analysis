@@ -17,7 +17,7 @@ class TestUsageHelp(unittest.TestCase):
     def test_compare_help_mentions_scoring(self):
         text = build_compare_parser().format_help()
         self.assertIn("estimates_A", text)
-        self.assertIn("Score delta", text)
+        self.assertIn("compare_metrics.md", text)
 
     def test_tri_viz_help_mentions_legend(self):
         text = build_tri_viz_parser().format_help()

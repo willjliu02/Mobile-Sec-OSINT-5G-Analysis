@@ -18,6 +18,77 @@ from approx_dev_loc.usage_text import COMPARE_OUTPUT_HELP, READ_APPROX_OUTPUTS
 _ESTIMATE_FILE = re.compile(r"^estimates_([A-Z])\.csv$", re.IGNORECASE)
 _TIE_M = 1.0
 _SCORE_SCALE_M = 250.0
+_NA = "n/a"
+_DASH = "—"
+
+METRIC_ROWS: tuple[str, ...] = (
+    "attempts",
+    "successes",
+    "misses",
+    "unavailable",
+    "excluded",
+    "success_rate",
+    "no_estimate_rate",
+    "score",
+    "mean_residual_m",
+    "median_residual_m",
+    "p90_residual_m",
+    "frac_within_100m",
+    "frac_within_250m",
+    "frac_within_500m",
+    "distinct_cells",
+    "cells_no_success",
+    "median_per_cell_median_residual_m",
+    "mean_cell_score",
+    "frac_inside_range",
+    "median_uncertainty_m",
+    "pci_mismatch_rate_hits",
+)
+
+PAIRED_ROW_KEYS: tuple[tuple[str, str], ...] = (
+    ("paired:keys_common", "keys_common"),
+    ("paired:both_success", "both_success"),
+    ("paired:run2_closer", "second_closer"),
+    ("paired:run2_farther", "second_farther"),
+    ("paired:tie_within_1m", "tie_within_1m"),
+    ("paired:changed_count", "changed_count"),
+    ("paired:median_delta_run1_minus_run2_m", "median_delta_first_minus_second_m"),
+    ("paired:estimates_gained_run2", "estimates_gained_in_second"),
+    ("paired:estimates_lost_run2", "estimates_lost_in_second"),
+)
+
+_COUNT_KEYS = frozenset(
+    {
+        "attempts",
+        "successes",
+        "misses",
+        "unavailable",
+        "excluded",
+        "distinct_cells",
+        "cells_no_success",
+    }
+)
+_RATE_KEYS = frozenset(
+    {
+        "success_rate",
+        "no_estimate_rate",
+        "frac_within_100m",
+        "frac_within_250m",
+        "frac_within_500m",
+        "frac_inside_range",
+        "pci_mismatch_rate_hits",
+    }
+)
+_RESIDUAL_KEYS = frozenset(
+    {
+        "mean_residual_m",
+        "median_residual_m",
+        "p90_residual_m",
+        "median_per_cell_median_residual_m",
+        "median_uncertainty_m",
+    }
+)
+_SCORE_KEYS = frozenset({"score", "mean_cell_score"})
 
 
 def discover_method_files(run_dir: Path) -> dict[str, Path]:
@@ -354,59 +425,178 @@ def compare_runs(
 
 def _fmt_pct(x: float | None) -> str:
     if x is None:
-        return "n/a"
+        return _NA
     return f"{100.0 * x:.1f}%"
 
 
 def _fmt_m(x: float | None) -> str:
     if x is None:
-        return "n/a"
+        return _NA
     return f"{x:.1f} m"
 
 
 def _fmt_score(x: float | None) -> str:
     if x is None:
-        return "n/a"
+        return _NA
     return f"{x:.2f}"
 
 
-def _print_slice(summary: dict, indent: str = "    ") -> None:
-    pub = _public_slice(summary)
-    print(f"{indent}{pub['label']}")
-    print(
-        f"{indent}  attempts={pub['attempts']} success={pub['successes']} "
-        f"miss={pub['misses']} unavailable={pub['unavailable']}"
-    )
-    print(
-        f"{indent}  success_rate={_fmt_pct(pub['success_rate'])} "
-        f"no_estimate_rate={_fmt_pct(pub['no_estimate_rate'])}"
-    )
-    print(
-        f"{indent}  score={_fmt_score(pub['score'])} "
-        f"median={_fmt_m(pub['median_residual_m'])} "
-        f"p90={_fmt_m(pub['p90_residual_m'])} "
-        f"mean={_fmt_m(pub['mean_residual_m'])}"
-    )
-    print(
-        f"{indent}  within 100/250/500 m: "
-        f"{_fmt_pct(pub['frac_within_100m'])} / "
-        f"{_fmt_pct(pub['frac_within_250m'])} / "
-        f"{_fmt_pct(pub['frac_within_500m'])}"
-    )
-    if pub.get("distinct_cells"):
-        print(
-            f"{indent}  cells={pub['distinct_cells']} "
-            f"no_success={pub['cells_no_success']} "
-            f"median_cell_median={_fmt_m(pub['median_per_cell_median_residual_m'])} "
-            f"cell_score={_fmt_score(pub['mean_cell_score'])}"
+def _short_run_label(label: str, *, max_len: int = 28) -> str:
+    path = Path(label)
+    name = path.name if path.name else label
+    if len(name) > max_len:
+        return name[: max_len - 1] + "…"
+    return name
+
+
+def _format_metric_value(key: str, value: int | float | None) -> str:
+    if value is None:
+        return _NA
+    if key in _COUNT_KEYS:
+        return str(int(value))
+    if key in _RATE_KEYS:
+        return _fmt_pct(float(value))
+    if key in _SCORE_KEYS:
+        return _fmt_score(float(value))
+    if key in _RESIDUAL_KEYS:
+        return _fmt_m(float(value))
+    if key.startswith("match_variant_hits:"):
+        return str(int(value))
+    return str(value)
+
+
+def _metric_delta(key: str, left: int | float | None, right: int | float | None) -> str:
+    if left is None or right is None:
+        return _DASH
+    if key in _COUNT_KEYS or key.startswith("match_variant_hits:"):
+        d = int(right) - int(left)
+        return f"{d:+d}" if d else "0"
+    if key in _RATE_KEYS:
+        d = (float(right) - float(left)) * 100.0
+        return f"{d:+.1f} pp" if abs(d) >= 0.05 else "+0.0 pp"
+    if key in _SCORE_KEYS or key == "score_delta_run2_minus_run1":
+        d = float(right) - float(left)
+        return f"{d:+.2f}" if abs(d) >= 0.005 else "+0.00"
+    if key in _RESIDUAL_KEYS:
+        d = float(right) - float(left)
+        return f"{d:+.1f} m" if abs(d) >= 0.05 else "+0.0 m"
+    return _DASH
+
+
+def _ascii_table(headers: list[str], rows: list[list[str]]) -> str:
+    widths = [len(h) for h in headers]
+    for row in rows:
+        for i, cell in enumerate(row):
+            widths[i] = max(widths[i], len(cell))
+    sep = "  ".join("-" * w for w in widths)
+    head = "  ".join(headers[i].ljust(widths[i]) for i in range(len(headers)))
+    body = ["  ".join(row[i].ljust(widths[i]) for i in range(len(headers))) for row in rows]
+    return "\n".join([head, sep, *body])
+
+
+def _slice_order(slice_keys: list[str]) -> list[str]:
+    if "gps_quality=strict" in slice_keys:
+        out = ["gps_quality=strict"]
+        if "all_rows" in slice_keys:
+            out.append("all_rows")
+        for k in slice_keys:
+            if k not in out:
+                out.append(k)
+        return out
+    return list(slice_keys)
+
+
+def _match_variant_names(*summaries: dict | None) -> list[str]:
+    names: set[str] = set()
+    for summary in summaries:
+        if not summary:
+            continue
+        names.update((summary.get("match_variant_hits") or {}).keys())
+    return sorted(names)
+
+
+def _format_paired_value(internal_key: str, value: int | float | None) -> str:
+    if value is None:
+        return _NA
+    if internal_key == "median_delta_first_minus_second_m":
+        return _fmt_m(float(value))
+    return str(int(value))
+
+
+def build_metric_table_rows(
+    sum_first: dict | None,
+    sum_second: dict | None,
+    paired: dict | None,
+) -> list[list[str]]:
+    """Build table body: [metric, run1, run2, delta] or [metric, run] when one side."""
+    two_runs = sum_first is not None and sum_second is not None
+    rows: list[list[str]] = []
+
+    def triple(key: str, v1: int | float | None, v2: int | float | None) -> None:
+        if two_runs:
+            rows.append(
+                [
+                    key,
+                    _format_metric_value(key, v1),
+                    _format_metric_value(key, v2),
+                    _metric_delta(key, v1, v2),
+                ]
+            )
+        elif sum_second is not None:
+            rows.append([key, _format_metric_value(key, v2)])
+        else:
+            rows.append([key, _format_metric_value(key, v1)])
+
+    for key in METRIC_ROWS:
+        v1 = sum_first.get(key) if sum_first else None
+        v2 = sum_second.get(key) if sum_second else None
+        triple(key, v1, v2)
+
+    for variant in _match_variant_names(sum_first, sum_second):
+        row_key = f"match_variant_hits:{variant}"
+        hits1 = (sum_first or {}).get("match_variant_hits") or {}
+        hits2 = (sum_second or {}).get("match_variant_hits") or {}
+        v1 = hits1.get(variant) if sum_first else None
+        v2 = hits2.get(variant) if sum_second else None
+        triple(row_key, v1, v2)
+
+    if two_runs:
+        s1 = sum_first.get("score") if sum_first else None
+        s2 = sum_second.get("score") if sum_second else None
+        rows.append(
+            [
+                "score_delta_run2_minus_run1",
+                _format_metric_value("score", s1),
+                _format_metric_value("score", s2),
+                _metric_delta("score_delta_run2_minus_run1", s1, s2),
+            ]
         )
-    if pub.get("frac_inside_range") is not None:
-        print(
-            f"{indent}  inside_range={_fmt_pct(pub['frac_inside_range'])} "
-            f"median_uncertainty={_fmt_m(pub['median_uncertainty_m'])}"
-        )
-    if pub.get("pci_mismatch_rate_hits") is not None:
-        print(f"{indent}  pci_mismatch_among_hits={_fmt_pct(pub['pci_mismatch_rate_hits'])}")
+
+    if paired and two_runs:
+        for display_key, internal_key in PAIRED_ROW_KEYS:
+            val = paired.get(internal_key)
+            formatted = _format_paired_value(internal_key, val)
+            rows.append([display_key, _DASH, formatted, _DASH])
+
+    return rows
+
+
+def format_method_slice_table(
+    sum_first: dict | None,
+    sum_second: dict | None,
+    paired: dict | None,
+    *,
+    label_first: str,
+    label_second: str,
+) -> str:
+    body = build_metric_table_rows(sum_first, sum_second, paired)
+    if sum_first is not None and sum_second is not None:
+        headers = ["metric", _short_run_label(label_first), _short_run_label(label_second), "Δ (run2−run1)"]
+    elif sum_second is not None:
+        headers = ["metric", _short_run_label(label_second)]
+    else:
+        headers = ["metric", _short_run_label(label_first)]
+    return _ascii_table(headers, body)
 
 
 def _print_comparison(result: dict) -> None:
@@ -416,56 +606,44 @@ def _print_comparison(result: dict) -> None:
         print(f"Methods only in run 1: {', '.join(result['unpaired_first_only'])}")
     if result["unpaired_second_only"]:
         print(f"Methods only in run 2: {', '.join(result['unpaired_second_only'])}")
+    print("Metric glossary: approx_dev_loc/docs/compare_metrics.md")
     print()
 
-    for letter in result["paired_methods"]:
-        print(f"=== Method {letter} ===")
-        m = result["methods"][letter]
-        for run_name in ("first", "second"):
-            run_stats = m[run_name]
-            print(f"  {run_stats['run']}:")
-            slice_order = list(run_stats["slices"].keys())
-            if "gps_quality=strict" in slice_order:
-                slice_order = ["gps_quality=strict", "all_rows"]
-            for sk in slice_order:
-                if sk in run_stats["slices"]:
-                    _print_slice(run_stats["slices"][sk], indent="      ")
+    all_letters = sorted(result["methods"].keys())
+    for letter in all_letters:
+        entry = result["methods"][letter]
+        has_first = "first" in entry
+        has_second = "second" in entry
+        slice_keys: set[str] = set()
+        if has_first:
+            slice_keys.update(entry["first"]["slices"])
+        if has_second:
+            slice_keys.update(entry["second"]["slices"])
+        paired_letter = result["comparisons"].get(letter, {})
 
-        comp = result["comparisons"].get(letter, {})
-        for sk, paired in comp.items():
-            if paired is None:
-                continue
-            print(f"  Paired ({sk}):")
-            print(f"      common keys={paired['keys_common']} both_success={paired['both_success']}")
-            print(
-                f"      run2 closer={paired['second_closer']} farther={paired['second_farther']} "
-                f"tie={paired['tie_within_1m']} changed={paired['changed_count']}"
-            )
-            print(
-                f"      median (run1-run2) residual={_fmt_m(paired['median_delta_first_minus_second_m'])} "
-                f"(positive => run2 closer)"
-            )
-            print(
-                f"      estimates gained in run2={paired['estimates_gained_in_second']} "
-                f"lost={paired['estimates_lost_in_second']}"
-            )
-        slice_keys = comp.keys()
-        for sk in slice_keys:
-            if sk not in comp:
-                continue
-            a = m["first"]["slices"][sk]
-            b = m["second"]["slices"][sk]
-            sa, sb = a.get("score"), b.get("score")
-            if sa is not None and sb is not None:
-                print(f"  Score delta run2-run1 ({sk}): {sb - sa:+.2f}")
-        print()
+        suffix = ""
+        if has_second and not has_first:
+            suffix = " (run 2 only)"
+        elif has_first and not has_second:
+            suffix = " (run 1 only)"
 
-    for letter in result["unpaired_second_only"]:
-        print(f"=== Method {letter} (run 2 only) ===")
-        run_stats = result["methods"][letter]["second"]
-        for sk, summary in run_stats["slices"].items():
-            _print_slice(summary, indent="    ")
-        print()
+        for sk in _slice_order(list(slice_keys)):
+            print(f"=== Method {letter}{suffix} — {sk} ===")
+            s1 = entry["first"]["slices"].get(sk) if has_first else None
+            s2 = entry["second"]["slices"].get(sk) if has_second else None
+            pub1 = _public_slice(s1) if s1 else None
+            pub2 = _public_slice(s2) if s2 else None
+            paired = paired_letter.get(sk)
+            print(
+                format_method_slice_table(
+                    pub1,
+                    pub2,
+                    paired,
+                    label_first=result["first"],
+                    label_second=result["second"],
+                )
+            )
+            print()
 
 
 def _json_ready(result: dict) -> dict:
