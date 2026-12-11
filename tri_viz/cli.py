@@ -8,6 +8,7 @@ from pathlib import Path
 from tri_viz.legend import format_legend
 from tri_viz.load import load_stops, methods_present, resolve_methods
 from tri_viz.serve import serve
+from tri_viz.usage_text import TRI_VIZ_EPILOG
 
 DEFAULT_ROOT = Path("approx_outputs")
 
@@ -16,6 +17,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tri_viz",
         description="Step through an approx_dev_loc run on a street map.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=TRI_VIZ_EPILOG,
     )
     parser.add_argument(
         "run",

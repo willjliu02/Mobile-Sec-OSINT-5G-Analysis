@@ -184,3 +184,5 @@ Run `python3 -m approx_dev_loc --help` for flags.
 **`metrics.json`** — Compare `global` (A/B/C) vs `gap` (R). If checkpoint `stage=done`, the run exits without recomputing unless you use **`--restart`**.
 
 For formulas, linkage predicates, and audit steps, see [methods.md](methods.md).
+
+To compare two `--output` folders—or methods across them with `RUN:A RUN:R` syntax—run `python3 -m approx_dev_loc.compare` and read [compare_metrics.md](compare_metrics.md) for operands and each table row.
