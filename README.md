@@ -14,8 +14,8 @@ Run `python3 -m approx_dev_loc` from the repo root. The three paths below are gi
     ├── estimates_A.csv
     ├── estimates_B.csv
     ├── estimates_C.csv
-    ├── estimates_R.csv
-    ├── radio_index.csv
+    ├── estimates_R.csv          # optional (neighbor resolution)
+    ├── radio_index.csv          # optional
     ├── metrics.json
     ├── observations.jsonl
     ├── checkpoint.json
@@ -40,44 +40,46 @@ Run `python3 -m approx_dev_loc` from the repo root. The three paths below are gi
 - **Put here:** Writable directory for `--output` (e.g. `approx_outputs/cell_loc`). Pipeline writes the files in the tree above.
 - **Get it from:** Create the path; the command fills it. Do not hand-edit.
 
+**Run the pipeline** (from repo root):
+
 ```bash
+export OPENCELLID_TOKEN=your_token   # required when a new MCC cache file is needed
 python3 -m approx_dev_loc \
   --traces lte_discovery/mob_sec_lte_discovery_collection \
   --output approx_outputs/cell_loc
 ```
 
-Each `estimates_{A,B,C,R}.csv` has one row per sample for that method. Blank `est_lat` is a miss. `error_m` is meters from the GPS. Trust `gps_quality=strict` (accuracy ≤ 10 m). `inside_range` means that error is inside the cell’s published radius. In `metrics.json` → `global`: `method_a_hit_rate`, `median_error_m_all`, `frac_within_500m_all`; `gap` summarizes method R.
+- **`--restart`** — discard checkpoint and outputs in `--output`, run from scratch.
+- If `checkpoint.json` has `stage=done`, the command exits without recomputing unless you pass **`--restart`**.
 
-### View a run
+For columns, methods A–C/R, and `metrics.json`, see **`python3 -m approx_dev_loc --help`**.
 
-`tri_viz` opens the per-method estimate CSVs on a street map in the browser. It uses the Python standard library only. A virtual environment is optional and has nothing to install:
+### Tools
+
+| Command | Purpose |
+|--------|---------|
+| `python3 -m approx_dev_loc --help` | Pipeline flags and how to read `approx_outputs` |
+| `python3 -m approx_dev_loc.compare RUN1 RUN2 --help` | Score and compare two runs (method A vs A, B vs B, …) |
+| `python3 -m tri_viz --help` | Map viewer; legend and input files |
+
+**Compare two runs:**
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m tri_viz
+python3 -m approx_dev_loc.compare \
+  approx_outputs/girik_walk_out \
+  approx_outputs/girik_walk_out_post_neighbor_resolve
 ```
 
-From the repo root, without a venv:
+**View a run** (`tri_viz` uses the standard library only; a venv is optional):
 
 ```bash
-python3 -m tri_viz                              # newest run under approx_outputs/, streaming
+python3 -m tri_viz                              # newest run under approx_outputs/
 python3 -m tri_viz approx_outputs/girik_walk_out
-python3 -m tri_viz --memory 8 --speed 2          # keep the last 8 samples, 2 per second
-python3 -m tri_viz -i                            # space or enter for the next sample
 python3 -m tri_viz --method R approx_outputs/girik_walk_out_post_neighbor_resolve
+python3 -m tri_viz -i                           # advance with space / enter
 ```
 
-Streaming is the default (`--stream` is the same mode). `--memory` defaults to 1. `--speed` defaults to 2 samples per second and is ignored with `-i`. The map title is that sample's `captured_time` as `MM/DD/YYYY HH:MM:SS`. Samples are stepped in `captured_time` order (earliest first). Large runs load map data in chunks of 100 samples over HTTP; the browser prefetches the next chunk earlier when `--speed` is higher so playback stays smooth. By default every present `estimates_{A,B,C,R}.csv` is loaded; `--method` limits to one file. The method letter comes from the filename, not from grouping rows inside a combined table. In interactive mode the current sample is also on the map as `key: value` lines. Ctrl-C stops the server.
-
-Tiles and the Leaflet script load from the network when the page is open. The same legend is printed in the terminal when the viewer starts:
-
-- green: GPS truth
-- blue: method A point and uncertainty disk
-- orange: method B when its point differs from A
-- purple: method C ring (`r_min_m` to `r_max_m`)
-- teal: method R point and uncertainty disk
-- line: only one of `est_lat` / `est_lon`. Horizontal means latitude, vertical means longitude, drawn through the truth's other coordinate
+Streaming is default (`--memory`, `--speed`; see `--help`). Ctrl-C stops the server.
 
 Run from the repository root. Use `--help` on each command for flags and defaults.
 
@@ -92,12 +94,13 @@ python3 hackrf_to_pcap/pcap/ssb_pcap.py --help
 python3 hackrf_to_pcap/pcap/protocol_pcap.py --help
 
 python3 -m approx_dev_loc --help
+python3 -m approx_dev_loc.compare --help
 python3 -m tri_viz --help
 ```
 
 ## Approximate device location
 
-Documentation: [overview](approx_dev_loc/docs/overview.md) (what the pipeline does) and [methods](approx_dev_loc/docs/methods.md) (lookup and estimators). Setup, token, and how to read the output are in [How to run](#how-to-run).
+Documentation: [overview](approx_dev_loc/docs/overview.md) (what the pipeline does) and [methods](approx_dev_loc/docs/methods.md) (lookup and estimators). Operational how-to for outputs is in **`approx_dev_loc --help`**.
 
 ## HackRF to PCAPNG
 
