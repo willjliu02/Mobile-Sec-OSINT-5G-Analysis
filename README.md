@@ -79,6 +79,15 @@ Tiles and the Leaflet script load from the network when the page is open. The sa
 - teal: method R point and uncertainty disk
 - line: only one of `est_lat` / `est_lon`. Horizontal means latitude, vertical means longitude, drawn through the truth's other coordinate
 
+#### Whole walk: GPS vs LTE
+
+```bash
+python3 -m tri_viz approx_outputs/8ave_to_6ave --walk
+python3 -m tri_viz approx_outputs/8ave_to_6ave --walk --gnss lte_discovery/8ave_to_6ave/gnss.txt
+```
+
+`--walk` shows the entire session on one static map instead of stepping through it: the full GnssLogger track (every `Fix,GPS` row) as a green line, the GPS position at each LTE sample, and every method's estimates with a dashed line from each estimate to where GPS put the phone at that moment. A panel toggles each method, the error lines, and a line joining each method's estimates in time order; it also shows hits/samples and median error per method. Click any dot for that sample's time, cell, and per-method error. The GnssLogger file is found from the run's `checkpoint.json`; pass `--gnss` (repeatable) to override. Without one, the green path is drawn through the per-sample GPS points instead. The page is written to `<run>/walk.html` and opened in the browser (`--no-open` to skip opening). `--method` still limits which estimate files are loaded.
+
 Run from the repository root. Use `--help` on each command for flags and defaults.
 
 ```bash
