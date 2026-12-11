@@ -9,14 +9,31 @@ from pathlib import Path
 from approx_dev_loc.keys import parse_gci_hex, parse_plmn, technology_to_radio
 
 
+def _valid_pci(pci: int | None) -> bool:
+    return pci is not None and 0 <= pci <= 503
+
+
+def _valid_earfcn(arfcn: object) -> int | None:
+    if arfcn is None or arfcn == "":
+        return None
+    try:
+        v = int(arfcn)
+    except (TypeError, ValueError):
+        return None
+    if v < 0 or v == 2147483648 or v == -2147483648:
+        return None
+    return v
+
+
 @dataclass
 class NeighborObs:
     plmn: str
-    gci: int
-    tac: int
     pci: int
     technology: str
-    rsrp_dbm: float | None
+    gci: int | None = None
+    tac: int = 0
+    rsrp_dbm: float | None = None
+    earfcn: int | None = None
 
 
 @dataclass
@@ -42,6 +59,8 @@ class Observation:
     modem_timestamp_ms: int | None
     timing_advance: int | None
     neighbors: list[NeighborObs] = field(default_factory=list)
+    earfcn: int | None = None
+    heard: list[NeighborObs] = field(default_factory=list)
 
     @property
     def obs_key(self) -> tuple[str, int | None, str]:
@@ -54,7 +73,8 @@ class Observation:
     def from_json(cls, raw: str) -> Observation:
         data = json.loads(raw)
         neighbors = [NeighborObs(**n) for n in data.pop("neighbors", [])]
-        return cls(neighbors=neighbors, **data)
+        heard = [NeighborObs(**n) for n in data.pop("heard", [])]
+        return cls(neighbors=neighbors, heard=heard, **data)
 
 
 def _parse_rich_json(text: str) -> dict:
@@ -82,26 +102,80 @@ def _find_timing_advance(obj: object) -> int | None:
     return None
 
 
-def _neighbor_from_cell(cell: dict, default_tech: str) -> NeighborObs | None:
-    gci_raw = cell.get("cell_id") or cell.get("gci")
-    if not gci_raw:
-        return None
+def _neighbor_plmn(cell: dict) -> str:
     plmn = str(cell.get("plmn") or "")
     if not plmn:
         mcc = cell.get("mcc")
         mnc = cell.get("mnc")
         if mcc is not None and mnc is not None:
             plmn = f"{int(mcc):03d}{int(mnc):03d}"
+    return plmn
+
+
+def _rsrp_from_cell(cell: dict) -> float | None:
+    rsrp = cell.get("rsrp_dbm") or cell.get("dbm")
+    return float(rsrp) if rsrp is not None and str(rsrp) != "" else None
+
+
+def _heard_from_cell(cell: dict, default_tech: str) -> NeighborObs | None:
+    earfcn = _valid_earfcn(cell.get("arfcn"))
+    try:
+        pci = int(cell.get("pci"))
+    except (TypeError, ValueError):
+        return None
+    if earfcn is None or not _valid_pci(pci):
+        return None
+    tech = str(cell.get("generation") or cell.get("radio_type") or default_tech)
+    gci_raw = cell.get("cell_id") or cell.get("gci")
+    gci = None
+    tac = 0
+    if gci_raw:
+        try:
+            gci = parse_gci_hex(str(gci_raw))
+            tac = int(cell.get("tac") or cell.get("area_code") or 0)
+        except (ValueError, TypeError):
+            gci = None
+    return NeighborObs(
+        _neighbor_plmn(cell),
+        pci,
+        tech,
+        gci=gci,
+        tac=tac,
+        rsrp_dbm=_rsrp_from_cell(cell),
+        earfcn=earfcn,
+    )
+
+
+def _neighbor_from_cell(cell: dict, default_tech: str) -> NeighborObs | None:
+    gci_raw = cell.get("cell_id") or cell.get("gci")
+    if not gci_raw:
+        return None
     try:
         gci = parse_gci_hex(str(gci_raw))
         tac = int(cell.get("tac") or cell.get("area_code") or 0)
         pci = int(cell.get("pci") or 0)
         tech = str(cell.get("generation") or cell.get("radio_type") or default_tech)
-        rsrp = cell.get("rsrp_dbm") or cell.get("dbm")
-        rsrp_f = float(rsrp) if rsrp is not None and str(rsrp) != "" else None
-        return NeighborObs(plmn, gci, tac, pci, tech, rsrp_f)
+        earfcn = _valid_earfcn(cell.get("arfcn"))
+        return NeighborObs(
+            _neighbor_plmn(cell),
+            pci,
+            tech,
+            gci=gci,
+            tac=tac,
+            rsrp_dbm=_rsrp_from_cell(cell),
+            earfcn=earfcn,
+        )
     except (ValueError, TypeError):
         return None
+
+
+def _serving_earfcn(rich: dict, gci_hex: str) -> int | None:
+    want = gci_hex.strip().lower().removeprefix("0x")
+    for sc in rich.get("serving_cells") or []:
+        cid = str(sc.get("cell_id") or sc.get("gci") or "").strip().lower().removeprefix("0x")
+        if cid and want and cid == want:
+            return _valid_earfcn(sc.get("arfcn"))
+    return None
 
 
 def parse_row(path: Path, line_no: int, row: dict) -> Observation:
@@ -122,7 +196,11 @@ def parse_row(path: Path, line_no: int, row: dict) -> Observation:
     gci = parse_gci_hex(gci_hex)
     tech = row["technology"].strip().lower()
     neighbors: list[NeighborObs] = []
+    heard: list[NeighborObs] = []
     for nc in rich.get("neighbor_cells") or []:
+        h = _heard_from_cell(nc, tech)
+        if h:
+            heard.append(h)
         n = _neighbor_from_cell(nc, tech)
         if n:
             neighbors.append(n)
@@ -156,6 +234,8 @@ def parse_row(path: Path, line_no: int, row: dict) -> Observation:
         modem_timestamp_ms=int(modem_ts) if modem_ts is not None else None,
         timing_advance=_find_timing_advance(rich),
         neighbors=neighbors,
+        earfcn=_serving_earfcn(rich, gci_hex),
+        heard=heard,
     )
 
 

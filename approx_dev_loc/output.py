@@ -79,6 +79,60 @@ def observation_to_csv_rows(obs, estimates, errors_inside) -> list[dict]:
     return rows
 
 
+RADIO_INDEX_FIELDS = [
+    "plmn",
+    "earfcn",
+    "pci",
+    "eci",
+    "tac",
+    "lat",
+    "lon",
+    "range_m",
+    "samples",
+    "source",
+    "votes",
+    "filled_pass",
+]
+
+
+def write_radio_index(path: Path, radio: dict) -> None:
+    from approx_dev_loc.resolve import RadioKey
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    for rk, fix in sorted(radio.items(), key=lambda kv: (kv[0].plmn, kv[0].earfcn, kv[0].pci)):
+        if not isinstance(rk, RadioKey):
+            continue
+        rows.append(
+            {
+                "plmn": rk.plmn,
+                "earfcn": rk.earfcn,
+                "pci": rk.pci,
+                "eci": fix.eci if fix.eci is not None else "",
+                "tac": fix.tac if fix.tac is not None else "",
+                "lat": fix.lat,
+                "lon": fix.lon,
+                "range_m": fix.range_m,
+                "samples": fix.samples,
+                "source": fix.source,
+                "votes": fix.votes,
+                "filled_pass": fix.filled_pass,
+            }
+        )
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=RADIO_INDEX_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+
+
+def write_gap_estimates(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=ESTIMATE_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+
+
 def append_estimate_rows(path: Path, rows: list[dict]) -> None:
     ensure_estimate_header(path)
     with open(path, "a", newline="", encoding="utf-8") as f:

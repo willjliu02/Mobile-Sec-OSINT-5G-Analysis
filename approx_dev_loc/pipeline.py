@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from approx_dev_loc.attribution import utc_now_iso, write_attribution
-from approx_dev_loc.estimate import all_estimates, score_row
+from approx_dev_loc.estimate import all_estimates, estimate_r, score_row
+from approx_dev_loc.resolve import resolve
 from approx_dev_loc.io_util import atomic_write_json, fsync_path, truncate_partial_csv_to_last_newline
 from approx_dev_loc.metrics import compute_metrics, write_metrics
 from approx_dev_loc.opencellid import (
@@ -19,7 +20,12 @@ from approx_dev_loc.opencellid import (
     probe_mcc,
     sha256_file,
 )
-from approx_dev_loc.output import append_estimate_rows, observation_to_csv_rows
+from approx_dev_loc.output import (
+    append_estimate_rows,
+    observation_to_csv_rows,
+    write_gap_estimates,
+    write_radio_index,
+)
 from approx_dev_loc.shutdown import install_handlers, stop_requested, stop_signum
 from approx_dev_loc.traces import (
     file_fingerprint,
@@ -66,6 +72,8 @@ def clear_run_state(out_dir: Path) -> None:
         "observations.jsonl",
         "estimates.csv",
         "estimates.csv.partial",
+        "gap_estimates.csv",
+        "radio_index.csv",
         "metrics.json",
     ):
         (out_dir / name).unlink(missing_ok=True)
@@ -257,6 +265,15 @@ def _run_body(
 
     index = load_mcc_index(cache_dir, mccs)
 
+    radio_table, _resolve_passes = resolve(observations, index)
+    write_radio_index(output / "radio_index.csv", radio_table)
+    gap_rows: list[dict] = []
+    for ob in observations:
+        er = estimate_r(radio_table, ob)
+        err, inside = score_row(er, ob)
+        gap_rows.extend(observation_to_csv_rows(ob, [er], [(err, inside)]))
+    write_gap_estimates(output / "gap_estimates.csv", gap_rows)
+
     truncate_partial_csv_to_last_newline(est_partial)
     last_key = state.get("last_obs_key")
 
@@ -287,6 +304,9 @@ def _run_body(
         est_final.touch()
 
     metrics = compute_metrics(est_final)
+    gap_path = output / "gap_estimates.csv"
+    if gap_path.is_file():
+        metrics["gap"] = compute_metrics(gap_path)
     write_metrics(metrics_path, metrics)
     write_attribution(
         attr_path,
