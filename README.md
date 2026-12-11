@@ -11,7 +11,11 @@ Run `python3 -m approx_dev_loc` from the repo root. The three paths below are gi
 │   └── gnss.txt                 # optional GnssLogger
 ├── approx_dev_loc/.cache/<mcc>.csv.gz
 └── approx_outputs/<run>/        # --output
-    ├── estimates.csv
+    ├── estimates_A.csv
+    ├── estimates_B.csv
+    ├── estimates_C.csv
+    ├── estimates_R.csv
+    ├── radio_index.csv
     ├── metrics.json
     ├── observations.jsonl
     ├── checkpoint.json
@@ -42,11 +46,11 @@ python3 -m approx_dev_loc \
   --output approx_outputs/cell_loc
 ```
 
-`estimates.csv` has 3 rows per sample (`method` A/B/C). Blank `est_lat` is a miss. `error_m` is meters from the GPS. Trust `gps_quality=strict` (accuracy ≤ 10 m). `inside_range` means that error is inside the cell’s published radius. In `metrics.json` → `global`: `method_a_hit_rate`, `median_error_m_all`, `frac_within_500m_all`.
+Each `estimates_{A,B,C,R}.csv` has one row per sample for that method. Blank `est_lat` is a miss. `error_m` is meters from the GPS. Trust `gps_quality=strict` (accuracy ≤ 10 m). `inside_range` means that error is inside the cell’s published radius. In `metrics.json` → `global`: `method_a_hit_rate`, `median_error_m_all`, `frac_within_500m_all`; `gap` summarizes method R.
 
 ### View a run
 
-`tri_viz` opens `estimates.csv` on a street map in the browser. It uses the Python standard library only. A virtual environment is optional and has nothing to install:
+`tri_viz` opens the per-method estimate CSVs on a street map in the browser. It uses the Python standard library only. A virtual environment is optional and has nothing to install:
 
 ```bash
 python3 -m venv .venv
@@ -61,9 +65,10 @@ python3 -m tri_viz                              # newest run under approx_output
 python3 -m tri_viz approx_outputs/girik_walk_out
 python3 -m tri_viz --memory 8 --speed 2          # keep the last 8 samples, 2 per second
 python3 -m tri_viz -i                            # space or enter for the next sample
+python3 -m tri_viz --method R approx_outputs/girik_walk_out_post_neighbor_resolve
 ```
 
-Streaming is the default (`--stream` is the same mode). `--memory` defaults to 1. `--speed` defaults to 2 samples per second and is ignored with `-i`. The map title is that sample's `captured_time` as `MM/DD/YYYY HH:MM:SS`. Samples are stepped in `captured_time` order (earliest first). Large runs load map data in chunks of 100 samples over HTTP; the browser prefetches the next chunk earlier when `--speed` is higher so playback stays smooth. If `estimates.csv` is not a complete `approx_dev_loc` table (expected columns, three methods per sample, parseable times), the viewer prints an error and exits before opening the map. In interactive mode the current sample is also on the map as `key: value` lines. Ctrl-C stops the server.
+Streaming is the default (`--stream` is the same mode). `--memory` defaults to 1. `--speed` defaults to 2 samples per second and is ignored with `-i`. The map title is that sample's `captured_time` as `MM/DD/YYYY HH:MM:SS`. Samples are stepped in `captured_time` order (earliest first). Large runs load map data in chunks of 100 samples over HTTP; the browser prefetches the next chunk earlier when `--speed` is higher so playback stays smooth. By default every present `estimates_{A,B,C,R}.csv` is loaded; `--method` limits to one file. The method letter comes from the filename, not from grouping rows inside a combined table. In interactive mode the current sample is also on the map as `key: value` lines. Ctrl-C stops the server.
 
 Tiles and the Leaflet script load from the network when the page is open. The same legend is printed in the terminal when the viewer starts:
 
@@ -71,6 +76,7 @@ Tiles and the Leaflet script load from the network when the page is open. The sa
 - blue: method A point and uncertainty disk
 - orange: method B when its point differs from A
 - purple: method C ring (`r_min_m` to `r_max_m`)
+- teal: method R point and uncertainty disk
 - line: only one of `est_lat` / `est_lon`. Horizontal means latitude, vertical means longitude, drawn through the truth's other coordinate
 
 Run from the repository root. Use `--help` on each command for flags and defaults.

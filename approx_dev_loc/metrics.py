@@ -45,13 +45,26 @@ def range_bucket(r: float | None) -> str:
     return ">2000"
 
 
+def compute_metrics_from_paths(estimates_paths: list[Path]) -> dict:
+    rows: list[dict] = []
+    for path in estimates_paths:
+        with open(path, newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                rows.append(row)
+    return _compute_metrics_rows(rows)
+
+
 def compute_metrics(estimates_path: Path) -> dict:
     rows: list[dict] = []
     with open(estimates_path, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
             rows.append(row)
+    return _compute_metrics_rows(rows)
 
+
+def _compute_metrics_rows(rows: list[dict]) -> dict:
     by_group: dict[tuple, list[dict]] = defaultdict(list)
     for row in rows:
         key = (

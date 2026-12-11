@@ -22,9 +22,11 @@ class ServeTests(unittest.TestCase):
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "estimates.csv"
-            path.write_text(HEADER + "\n" + body, encoding="utf-8")
-            return load_stops(path)
+            from tri_viz.tests.test_load import LoadTests
+
+            run_dir = Path(tmp)
+            present = LoadTests()._write_run(run_dir, body)
+            return load_stops(run_dir, present)
 
     def test_stops_chunk_offset_and_length(self):
         stops = self._one_stop_file()
@@ -84,9 +86,11 @@ class ServeTests(unittest.TestCase):
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "estimates.csv"
-            path.write_text(HEADER + "\n" + body, encoding="utf-8")
-            stops = load_stops(path)
+            from tri_viz.tests.test_load import LoadTests
+
+            run_dir = Path(tmp)
+            present = LoadTests()._write_run(run_dir, body)
+            stops = load_stops(run_dir, present)
         chunk = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)
         center = chunk["center"]
         bounds = chunk["bounds"]
@@ -161,9 +165,11 @@ class ServeTests(unittest.TestCase):
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "estimates.csv"
-            path.write_text(HEADER + "\n" + body, encoding="utf-8")
-            stops = load_stops(path)
+            from tri_viz.tests.test_load import LoadTests
+
+            run_dir = Path(tmp)
+            present = LoadTests()._write_run(run_dir, body)
+            stops = load_stops(run_dir, present)
         chunk = stops_chunk(stops, 0, CHUNK_SIZE, memory=1)
         self.assertIsNone(chunk["center"])
         self.assertIsNone(chunk["bounds"])

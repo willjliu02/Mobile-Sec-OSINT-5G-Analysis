@@ -1,4 +1,4 @@
-"""Group estimates.csv rows into one stop per phone sample."""
+"""Group per-method estimate CSVs into one stop per phone sample."""
 from __future__ import annotations
 
 import csv
@@ -34,7 +34,7 @@ METHOD_KEYS = (
     "error_m",
     "inside_range",
 )
-METHOD_ORDER = ("A", "B", "C")
+METHOD_ORDER = ("A", "B", "C", "R")
 REQUIRED_COLUMNS = (
     "source_file",
     "line_no",
@@ -72,6 +72,30 @@ NUMERIC_COLUMNS = (
     "truth_lat",
     "truth_lon",
 )
+
+
+def estimate_filename(method: str) -> str:
+    if method not in METHOD_ORDER:
+        raise ValueError(f"invalid method {method!r}")
+    return f"estimates_{method}.csv"
+
+
+def methods_present(run_dir: Path) -> tuple[str, ...]:
+    return tuple(m for m in METHOD_ORDER if (run_dir / estimate_filename(m)).is_file())
+
+
+def resolve_methods(run_dir: Path, selected: str | None) -> tuple[str, ...]:
+    if selected is not None:
+        if selected not in METHOD_ORDER:
+            raise ValueError(f"invalid method {selected!r}")
+        path = run_dir / estimate_filename(selected)
+        if not path.is_file():
+            raise FileNotFoundError(f"no {estimate_filename(selected)} in {run_dir}")
+        return (selected,)
+    present = methods_present(run_dir)
+    if not present:
+        raise FileNotFoundError(f"no estimates_{{A,B,C,R}}.csv in {run_dir}")
+    return present
 
 
 def _blank(value: str | None) -> bool:
@@ -182,12 +206,15 @@ def format_detail(stop: dict, index: int, total: int) -> str:
     return "\n".join(lines)
 
 
-def load_stops(path: Path) -> list[dict]:
+def _read_method_file(
+    path: Path,
+    letter: str,
+    grouped: dict[tuple[str, str], dict],
+    seen_index: int,
+) -> int:
     with path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         columns = _check_header(path, list(reader.fieldnames) if reader.fieldnames else None)
-        grouped: dict[tuple[str, str], dict] = {}
-        seen_index = 0
         for line_i, row in enumerate(reader, start=2):
             source = (row.get("source_file") or "").strip()
             line_no = (row.get("line_no") or "").strip()
@@ -199,9 +226,12 @@ def load_stops(path: Path) -> list[dict]:
             if _blank(captured_raw):
                 raise ValueError(f"{path}: line {line_i}: blank captured_time")
             captured_parsed = _parse_captured_time(path, line_i, captured_raw)
-            method = (row.get("method") or "").strip()
-            if method not in METHOD_ORDER:
-                raise ValueError(f"{path}: line {line_i}: bad method {method!r}")
+            cell_method = (row.get("method") or "").strip()
+            if cell_method != letter:
+                raise ValueError(
+                    f"{path}: line {line_i}: method column {cell_method!r} disagrees with "
+                    f"filename {letter!r}"
+                )
             for column in NUMERIC_COLUMNS:
                 _require_numeric(path, line_i, column, row.get(column))
 
@@ -219,11 +249,35 @@ def load_stops(path: Path) -> list[dict]:
                 raise ValueError(
                     f"{path}: line {line_i}: captured_time disagrees for {source}:{line_no}"
                 )
-            if method in bucket["rows"]:
+            if letter in bucket["rows"]:
                 raise ValueError(
-                    f"{path}: line {line_i}: duplicate method {method} for {source}:{line_no}"
+                    f"{path}: line {line_i}: duplicate method {letter} for {source}:{line_no}"
                 )
-            bucket["rows"][method] = {k: row.get(k, "") or "" for k in columns}
+            row_vals = {k: row.get(k, "") or "" for k in SHARED_KEYS}
+            for other_row in bucket["rows"].values():
+                for shared_key in SHARED_KEYS:
+                    other_val = other_row.get(shared_key, "") or ""
+                    if other_val != row_vals[shared_key]:
+                        raise ValueError(
+                            f"{path}: line {line_i}: {shared_key} disagrees for {source}:{line_no}"
+                        )
+            bucket["rows"][letter] = {k: row.get(k, "") or "" for k in columns}
+    return seen_index
+
+
+def load_stops(run_dir: Path, methods: tuple[str, ...] | None = None) -> list[dict]:
+    if methods is None:
+        methods = methods_present(run_dir)
+        if not methods:
+            raise ValueError(f"{run_dir}: no samples")
+    required = methods
+    grouped: dict[tuple[str, str], dict] = {}
+    seen_index = 0
+    for letter in required:
+        path = run_dir / estimate_filename(letter)
+        if not path.is_file():
+            raise FileNotFoundError(f"no {estimate_filename(letter)} in {run_dir}")
+        seen_index = _read_method_file(path, letter, grouped, seen_index)
 
     try:
         keys_sorted = sorted(
@@ -231,22 +285,23 @@ def load_stops(path: Path) -> list[dict]:
             key=lambda key: (grouped[key]["captured_parsed"], grouped[key]["first_seen"]),
         )
     except TypeError as exc:
-        raise ValueError(f"{path}: captured_time values are not comparable") from exc
+        raise ValueError(f"{run_dir}: captured_time values are not comparable") from exc
 
     stops = []
     for key in keys_sorted:
         stop = grouped[key]
         rows = stop["rows"]
-        missing = [name for name in METHOD_ORDER if name not in rows]
+        missing = [name for name in required if name not in rows]
         if missing:
             source, line_no = key
             raise ValueError(
-                f"{path}: sample {source}:{line_no} missing method(s) {', '.join(missing)}"
+                f"{run_dir}: sample {source}:{line_no} missing method(s) {', '.join(missing)}"
             )
-        first = rows["A"]
+        first_name = next(m for m in METHOD_ORDER if m in rows)
+        first = rows[first_name]
         truth_lat = _num(first.get("truth_lat"))
         truth_lon = _num(first.get("truth_lon"))
-        methods = {}
+        methods_out = {}
         for name, row in rows.items():
             try:
                 lat = _num(row.get("est_lat"))
@@ -255,9 +310,11 @@ def load_stops(path: Path) -> list[dict]:
                 r_min = _num(row.get("r_min_m"))
                 r_max = _num(row.get("r_max_m"))
             except ValueError as exc:
-                raise ValueError(f"{path}: bad number for method {name} line {row.get('line_no')}") from exc
+                raise ValueError(
+                    f"{run_dir}: bad number for method {name} line {row.get('line_no')}"
+                ) from exc
             kind = kind_of(lat, lon)
-            methods[name] = {
+            methods_out[name] = {
                 "kind": kind,
                 "lat": lat,
                 "lon": lon,
@@ -269,24 +326,24 @@ def load_stops(path: Path) -> list[dict]:
                 "error_m": row.get("error_m", ""),
                 "inside_range": row.get("inside_range", ""),
             }
-        method_a = methods.get("A")
-        for name, method in methods.items():
+        method_a = methods_out.get("A")
+        for name, method in methods_out.items():
             show = method["kind"] != "miss"
             if name == "B" and method_a is not None and _same_point(method_a, method):
                 show = False
             method["show"] = show
         stops.append(
             {
-                "columns": columns,
+                "columns": stop["columns"],
                 "rows": rows,
                 "title": title_time(first.get("captured_time")),
                 "captured_time": first.get("captured_time", ""),
                 "gps_quality": first.get("gps_quality", ""),
                 "truth_lat": truth_lat,
                 "truth_lon": truth_lon,
-                "methods": methods,
+                "methods": methods_out,
             }
         )
     if not stops:
-        raise ValueError(f"{path}: no samples")
+        raise ValueError(f"{run_dir}: no samples")
     return stops

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from tri_viz.legend import format_legend
-from tri_viz.load import load_stops
+from tri_viz.load import load_stops, methods_present, resolve_methods
 from tri_viz.serve import serve
 
 DEFAULT_ROOT = Path("approx_outputs")
@@ -21,7 +21,13 @@ def build_parser() -> argparse.ArgumentParser:
         "run",
         nargs="?",
         type=Path,
-        help="Run directory containing estimates.csv (default: newest under approx_outputs/)",
+        help="Run directory containing estimates_A/B/C/R.csv (default: newest under approx_outputs/)",
+    )
+    parser.add_argument(
+        "--method",
+        choices=("A", "B", "C", "R"),
+        default=None,
+        help="Visualize only this method (default: all present estimate files)",
     )
     parser.add_argument(
         "--stream",
@@ -71,10 +77,16 @@ def resolve_mode(
 def newest_run(root: Path) -> Path:
     if not root.is_dir():
         raise FileNotFoundError(f"no run directory at {root}")
-    estimates = [path / "estimates.csv" for path in root.iterdir() if (path / "estimates.csv").is_file()]
-    if not estimates:
-        raise FileNotFoundError(f"no estimates.csv under {root}")
-    return max(estimates, key=lambda path: path.stat().st_mtime).parent
+    candidates: list[Path] = []
+    for path in root.iterdir():
+        if not path.is_dir():
+            continue
+        if methods_present(path):
+            mt = max((path / f"estimates_{m}.csv").stat().st_mtime for m in methods_present(path))
+            candidates.append((mt, path))
+    if not candidates:
+        raise FileNotFoundError(f"no estimates_{{A,B,C,R}}.csv under {root}")
+    return max(candidates, key=lambda item: item[0])[1]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,10 +111,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if not run.is_absolute():
                 run = (Path.cwd() / run).resolve()
-            estimates = run / "estimates.csv"
-            if not estimates.is_file():
-                raise FileNotFoundError(f"no estimates.csv in {run}")
-        stops = load_stops(run / "estimates.csv")
+        method_letters = resolve_methods(run, args.method)
+        stops = load_stops(run, method_letters)
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr, flush=True)
         return 2

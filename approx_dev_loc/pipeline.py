@@ -10,7 +10,7 @@ from approx_dev_loc.attribution import utc_now_iso, write_attribution
 from approx_dev_loc.estimate import all_estimates, estimate_r, score_row
 from approx_dev_loc.resolve import resolve
 from approx_dev_loc.io_util import atomic_write_json, fsync_path, truncate_partial_csv_to_last_newline
-from approx_dev_loc.metrics import compute_metrics, write_metrics
+from approx_dev_loc.metrics import compute_metrics, compute_metrics_from_paths, write_metrics
 from approx_dev_loc.opencellid import (
     default_cache_dir,
     download_mcc,
@@ -21,9 +21,10 @@ from approx_dev_loc.opencellid import (
     sha256_file,
 )
 from approx_dev_loc.output import (
-    append_estimate_rows,
+    append_observation_estimate_rows,
+    estimate_path,
     observation_to_csv_rows,
-    write_gap_estimates,
+    write_method_estimates,
     write_radio_index,
 )
 from approx_dev_loc.shutdown import install_handlers, stop_requested, stop_signum
@@ -77,6 +78,9 @@ def clear_run_state(out_dir: Path) -> None:
         "metrics.json",
     ):
         (out_dir / name).unlink(missing_ok=True)
+    for method in ("A", "B", "C", "R"):
+        (out_dir / f"estimates_{method}.csv").unlink(missing_ok=True)
+        (out_dir / f"estimates_{method}.csv.partial").unlink(missing_ok=True)
 
 
 def save_checkpoint(path: Path, state: dict) -> None:
@@ -155,8 +159,9 @@ def _run_body(
         raise ValidationError(f"cache dir not writable: {cache_dir}")
 
     obs_path = output / "observations.jsonl"
-    est_partial = output / "estimates.csv.partial"
-    est_final = output / "estimates.csv"
+    est_partials = {m: estimate_path(output, m, partial=True) for m in ("A", "B", "C")}
+    est_finals = {m: estimate_path(output, m, partial=False) for m in ("A", "B", "C")}
+    est_r_final = estimate_path(output, "R", partial=False)
     metrics_path = output / "metrics.json"
     attr_path = output / "ATTRIBUTION.txt"
 
@@ -272,9 +277,10 @@ def _run_body(
         er = estimate_r(radio_table, ob)
         err, inside = score_row(er, ob)
         gap_rows.extend(observation_to_csv_rows(ob, [er], [(err, inside)]))
-    write_gap_estimates(output / "gap_estimates.csv", gap_rows)
+    write_method_estimates(est_r_final, gap_rows)
 
-    truncate_partial_csv_to_last_newline(est_partial)
+    for partial in est_partials.values():
+        truncate_partial_csv_to_last_newline(partial)
     last_key = state.get("last_obs_key")
 
     for ob in observations:
@@ -289,24 +295,27 @@ def _run_body(
         estimates = all_estimates(index, ob)
         scored = [score_row(er, ob) for er in estimates]
         rows = observation_to_csv_rows(ob, estimates, scored)
-        append_estimate_rows(est_partial, rows)
-        fsync_path(est_partial)
+        append_observation_estimate_rows(output, rows, partial=True)
+        for partial in est_partials.values():
+            fsync_path(partial)
         last_key = obs_key_list(ob)
         state["last_obs_key"] = last_key
         state["stage"] = "estimate"
         save_checkpoint(ckpt_path, state)
 
-    if est_partial.is_file():
-        if est_final.exists():
-            est_final.unlink()
-        shutil.move(est_partial, est_final)
-    else:
-        est_final.touch()
+    for method in ("A", "B", "C"):
+        partial = est_partials[method]
+        final = est_finals[method]
+        if partial.is_file():
+            if final.exists():
+                final.unlink()
+            shutil.move(partial, final)
+        elif not final.is_file():
+            final.touch()
 
-    metrics = compute_metrics(est_final)
-    gap_path = output / "gap_estimates.csv"
-    if gap_path.is_file():
-        metrics["gap"] = compute_metrics(gap_path)
+    metrics = compute_metrics_from_paths([est_finals[m] for m in ("A", "B", "C")])
+    if est_r_final.is_file():
+        metrics["gap"] = compute_metrics(est_r_final)
     write_metrics(metrics_path, metrics)
     write_attribution(
         attr_path,

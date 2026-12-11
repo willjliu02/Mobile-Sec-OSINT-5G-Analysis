@@ -192,7 +192,7 @@ class TestBrooklynPipeline(unittest.TestCase):
                 cache=cache,
             )
             self.assertEqual(code, 0)
-            self.assertTrue((out / "estimates.csv").is_file())
+            self.assertTrue((out / "estimates_A.csv").is_file())
             self.assertTrue((out / "metrics.json").is_file())
 
 

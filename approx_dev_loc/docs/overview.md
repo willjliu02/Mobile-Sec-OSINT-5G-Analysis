@@ -88,8 +88,8 @@ LTE Discovery `neighbor_cells` usually list **EARFCN and PCI** but **no global c
 | 4 | Load OpenCelliD index | Lookup after a **cell id** is known for a radio key |
 | 5a | **Serving bind** (once) | Serving `(plmn, earfcn, pci)` → `eci` + `tac` when votes pass |
 | 5b | **Pass loop** | Coordinates for keys (including those only seen as neighbors) |
-| 6 | Write `radio_index.csv`, `gap_estimates.csv` | One row per bound key; method R per observation |
-| 7 | A/B/C → `estimates.csv`, `metrics.json` | B still ignores neighbors without cell id; `metrics.gap` from step 6 |
+| 6 | Write `radio_index.csv`, `estimates_R.csv` | One row per bound key; method R per observation |
+| 7 | A/B/C → `estimates_A/B/C.csv`, `metrics.json` | B still ignores neighbors without cell id; `metrics.gap` from step 6 |
 
 See [methods.md §3](methods.md#3-what-computation-occurs) for predicates and [neighbor linkage table](methods.md#neighbor-linkage-decision-table).
 
@@ -102,7 +102,7 @@ See [methods.md §3](methods.md#3-what-computation-occurs) for predicates and [n
 5. **Co-heard** — Heard-only PCI: on every snapshot, other keys on that row must imply **one** tower site; same site across all snapshots → copy that tower’s OpenCelliD coordinates; identity stays channel+PCI only.
 6. **Method R** — Look up each `heard` neighbor by triple; if located, weight into centroid by RSRP like B.
 
-**How to read linkage in outputs:** `radio_index.csv` `source` and `filled_pass` show which step linked a PCI (`serving`, `opencellid`, `cosite`, `coheard`). `gap_estimates.csv` `match_note` includes `sources=` for the centroid. Missing `lat` → counted in `misses=`.
+**How to read linkage in outputs:** `radio_index.csv` `source` and `filled_pass` show which step linked a PCI (`serving`, `opencellid`, `cosite`, `coheard`). `estimates_R.csv` `match_note` includes `sources=` for the centroid. Missing `lat` → counted in `misses=`.
 
 ### Iterative radio table (plain language)
 
@@ -117,7 +117,7 @@ flowchart TD
   check -->|yes| passLoop
   check -->|no| radioOut[radio_index.csv]
   radioOut --> methodR[Method R per observation]
-  methodR --> gapOut[gap_estimates.csv and metrics.gap]
+  methodR --> gapOut[estimates_R.csv and metrics.gap]
 ```
 
 1. **Serving bind (once)** — Count cell ids per `(plmn, earfcn, pci)`. Group sectors by tower (`eci >> 8`). Bind only if one tower wins strictly more votes than all others combined; pick the most common sector on that tower. Example: PCI 276 on EARFCN 925 usually maps to one sector; a few stray rows on another sector of the **same** tower count toward that tower, not as a second tower.
@@ -165,21 +165,21 @@ After the radio table, each observation still gets serving lookup with fallbacks
 Written to `--output`:
 
 - **`observations.jsonl`**: deduped readings, including `neighbors`, `heard`, `earfcn`, timing advance when present.
-- **`estimates.csv`**: **three rows per reading** (A, B, C). Unchanged for `tri_viz`.
+- **`estimates_A.csv`**, **`estimates_B.csv`**, **`estimates_C.csv`**: **one row per reading** for methods A, B, and C (same columns as before).
+- **`estimates_R.csv`**: **one row per reading**, `method` = `R`.
 - **`radio_index.csv`**: one row per bound `(plmn, earfcn, pci)` with `eci`, `tac`, `lat`, `lon`, `range_m`, `samples`, `source` (`serving` | `opencellid` | `cosite` | `coheard`), `votes`, `filled_pass`. `eci`/`tac` often empty for `coheard`.
-- **`gap_estimates.csv`**: **one row per reading**, `method` = `R`, same score columns as `estimates.csv`.
-- **`metrics.json`**: `global` and `groups` from **A/B/C only**; top-level **`gap`** object from `gap_estimates.csv` (same rollup shape).
-- **`ATTRIBUTION.txt`**, **`checkpoint.json`**: as before. **`--restart`** also removes `radio_index.csv` and `gap_estimates.csv`.
+- **`metrics.json`**: `global` and `groups` from **A/B/C only**; top-level **`gap`** object from `estimates_R.csv` (same rollup shape).
+- **`ATTRIBUTION.txt`**, **`checkpoint.json`**: as before. **`--restart`** also removes `radio_index.csv` and all `estimates_{A,B,C,R}.csv` files.
 
 ## 6. How to view it
 
 Run `python3 -m approx_dev_loc --help` for flags.
 
-**`estimates.csv`** — three methods per sample; strict `gps_quality` for tightest phone fixes. Method A at the cell; B toward heard cells with ids; C ring around cell.
+**`estimates_{A,B,C}.csv`** — one method per file; strict `gps_quality` for tightest phone fixes. Method A at the cell; B toward heard cells with ids; C ring around cell.
 
 **`radio_index.csv`** — Start here to see how EARFCN/PCI tied to a cell or site (`source`, `filled_pass`).
 
-**`gap_estimates.csv`** — `lookup_status` hit / miss / unavailable (non-LTE); `match_note`: `cells`, `misses`, `max_km`, `pass`, `sources`. Compare `error_m` and `inside_range` to the same observation’s A/B/C rows.
+**`estimates_R.csv`** — `lookup_status` hit / miss / unavailable (non-LTE); `match_note`: `cells`, `misses`, `max_km`, `pass`, `sources`. Compare `error_m` and `inside_range` to the same observation’s A/B/C rows. `tri_viz` loads this file when present; use `python3 -m tri_viz --method R` for R only.
 
 **`metrics.json`** — Compare `global` (A/B/C) vs `gap` (R). If checkpoint `stage=done`, the run exits without recomputing unless you use **`--restart`**.
 
