@@ -7,6 +7,7 @@ from approx_dev_loc.geo import TA_HALF_WIDTH_M, TA_STEP_M, haversine_m, weighted
 from approx_dev_loc.join import match_neighbor, match_observation
 from approx_dev_loc.keys import parse_plmn
 from approx_dev_loc.opencellid import CellEntry
+from approx_dev_loc.resolve import CellFix, RadioKey, _neighbor_radio_key, _obs_radio_key
 from approx_dev_loc.traces import Observation
 
 
@@ -183,6 +184,124 @@ def estimate_c(index, obs: Observation) -> EstimateRow:
         base.entry.samples,
         base.pci_mismatch,
         base.candidate_count,
+    )
+
+
+@dataclass
+class _Contributor:
+    lat: float
+    lon: float
+    weight: float
+    range_m: int | None
+    samples: int | None
+    source: str
+    identity: int | tuple
+
+
+def estimate_r(
+    radio: dict[RadioKey, CellFix],
+    obs: Observation,
+) -> EstimateRow:
+    if obs.technology != "lte":
+        return EstimateRow(
+            "R",
+            "unavailable",
+            "none",
+            "nr_or_other",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            False,
+            0,
+        )
+
+    contributors: list[_Contributor] = []
+    seen: set[int | tuple] = set()
+    misses = 0
+    max_pass = 0
+
+    def add(fix: CellFix | None, rsrp: float | None, identity: int | tuple) -> None:
+        nonlocal misses, max_pass
+        if fix is None or fix.lat is None or fix.lon is None:
+            misses += 1
+            return
+        if identity in seen:
+            return
+        seen.add(identity)
+        if fix.filled_pass:
+            max_pass = max(max_pass, fix.filled_pass)
+        contributors.append(
+            _Contributor(
+                fix.lat,
+                fix.lon,
+                _weight(rsrp),
+                fix.range_m,
+                fix.samples,
+                fix.source,
+                identity,
+            )
+        )
+
+    sr = _obs_radio_key(obs)
+    if sr:
+        fix = radio.get(sr)
+        eci = fix.eci if fix else obs.gci
+        add(fix, obs.rsrp_dbm, eci if eci is not None else sr)
+
+    for n in obs.heard:
+        if n.technology.lower() != "lte":
+            continue
+        nk = _neighbor_radio_key(obs, n)
+        if nk is None:
+            misses += 1
+            continue
+        fix = radio.get(nk)
+        ident = fix.eci if fix and fix.eci is not None else nk
+        add(fix, n.rsrp_dbm, ident)
+
+    if not contributors:
+        return EstimateRow(
+            "R",
+            "miss",
+            "none",
+            "no_cells",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            False,
+            0,
+        )
+
+    points = [(c.lat, c.lon, c.weight) for c in contributors]
+    lat, lon, max_km = weighted_lat_lon(points)
+    ranges = [c.range_m for c in contributors if c.range_m is not None]
+    samples = [c.samples for c in contributors if c.samples is not None]
+    unc = float(max(ranges)) if ranges else None
+    db_s = min(samples) if samples else None
+    sources = sorted({c.source for c in contributors})
+    note = (
+        f"cells={len(contributors)};misses={misses};max_km={max_km:.3f};"
+        f"pass={max_pass};sources={','.join(sources)}"
+    )
+    return EstimateRow(
+        "R",
+        "hit",
+        "radio",
+        note,
+        lat,
+        lon,
+        unc,
+        None,
+        None,
+        db_s,
+        False,
+        len(contributors),
     )
 
 

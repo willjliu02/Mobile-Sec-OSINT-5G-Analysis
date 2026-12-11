@@ -12,14 +12,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from approx_dev_loc.estimate import estimate_a, estimate_b, estimate_c, score_row
+from approx_dev_loc.estimate import estimate_a, estimate_b, estimate_c, estimate_r, score_row
+from approx_dev_loc.resolve import RadioKey, resolve
 from approx_dev_loc.geo import TA_STEP_M, haversine_m
 from approx_dev_loc.join import match_observation
 from approx_dev_loc.keys import parse_gci_hex, parse_plmn, technology_to_radio
 from approx_dev_loc.io_util import truncate_partial_csv_to_last_newline
 from approx_dev_loc.opencellid import CellEntry, build_download_url, is_gzip_file, load_mcc_index
 from approx_dev_loc.shutdown import install_handlers, request_stop, stop_requested
-from approx_dev_loc.traces import Observation, load_observations, parse_row
+from approx_dev_loc.traces import NeighborObs, Observation, load_observations, parse_row
 from approx_dev_loc.validate import ValidationError, validate_token
 
 
@@ -244,6 +245,124 @@ class TestOpenCelliDLoad(unittest.TestCase):
             self._write_gz(cache / "310.csv.gz", body)
             index = load_mcc_index(cache, {310})
             self.assertEqual(len(index), 1)
+
+
+def _lte_obs(
+    gci: int,
+    tac: int,
+    pci: int,
+    earfcn: int | None,
+    *,
+    heard: list[NeighborObs] | None = None,
+    lat: float = 40.72,
+    lon: float = -74.01,
+) -> Observation:
+    return Observation(
+        source_file="t.csv",
+        line_no=2,
+        captured_time="2026-01-01T00:00:00",
+        technology="lte",
+        radio="LTE",
+        mcc=310,
+        mnc=260,
+        plmn="310260",
+        gci=gci,
+        gci_hex=f"{gci:08x}",
+        tac=tac,
+        pci=pci,
+        rsrp_dbm=-90.0,
+        latitude=lat,
+        longitude=lon,
+        accuracy_meters=5.0,
+        location_provider="gps",
+        sample_freshness_ms=10,
+        modem_timestamp_ms=100,
+        timing_advance=None,
+        neighbors=[],
+        earfcn=earfcn,
+        heard=heard or [],
+    )
+
+
+class TestResolve(unittest.TestCase):
+    def _idx(self, *cells: tuple[int, int, float, float, int, int]) -> dict:
+        index = {}
+        for tac, eci, lon, lat, rng, samples in cells:
+            key = ("LTE", 310, 260, tac, eci)
+            index[key] = [CellEntry("LTE", 310, 260, tac, eci, None, lon, lat, rng, samples)]
+        return index
+
+    def test_bind_same_site_majority(self):
+        eci_a = 0xC8A201
+        eci_b = 0xC8A207
+        obs = [_lte_obs(eci_b, 22755, 276, 925)] * 6 + [_lte_obs(eci_a, 22755, 276, 925)]
+        radio, _ = resolve(obs, {})
+        self.assertEqual(radio[RadioKey("310260", 925, 276)].eci, eci_b)
+
+    def test_bind_rejects_split_sites(self):
+        eci_a = (0xAA << 8) | 1
+        eci_b = (0xBB << 8) | 1
+        obs = [_lte_obs(eci_a, 1, 10, 925)] * 6 + [_lte_obs(eci_b, 1, 10, 925)] * 6
+        radio, _ = resolve(obs, {})
+        self.assertNotIn(RadioKey("310260", 925, 10), radio)
+
+    def test_cosite_inherits_sibling(self):
+        eci_donor = 0xC8A208
+        eci_miss = 0xC8A207
+        index = self._idx((22755, eci_donor, -73.99, 40.68, 1000, 30))
+        obs = [
+            _lte_obs(eci_miss, 22755, 276, 925),
+            _lte_obs(eci_donor, 22755, 277, 925),
+        ]
+        radio, _ = resolve(obs, index)
+        self.assertAlmostEqual(radio[RadioKey("310260", 925, 276)].lat, 40.68)
+        self.assertEqual(radio[RadioKey("310260", 925, 276)].source, "cosite")
+
+    def test_coheard_neighbor_pci(self):
+        eci_a = 0xC8A207
+        eci_b = 0xC8A208
+        index = self._idx((22755, eci_b, -73.99, 40.68, 1000, 30))
+        heard = [NeighborObs("", 278, "lte", earfcn=925)]
+        obs = [
+            _lte_obs(eci_a, 22755, 276, 925, heard=heard),
+            _lte_obs(eci_b, 22755, 277, 925, heard=heard),
+        ]
+        radio, passes = resolve(obs, index)
+        self.assertGreaterEqual(passes, 2)
+        key278 = RadioKey("310260", 925, 278)
+        self.assertIsNotNone(radio[key278].lat)
+        self.assertEqual(radio[key278].source, "coheard")
+
+    def test_estimate_r_uses_heard_and_scores(self):
+        eci = 0xC8A208
+        index = self._idx((22755, eci, -74.0, 40.75, 200, 5))
+        heard = [NeighborObs("", 277, "lte", earfcn=925, rsrp_dbm=-100.0)]
+        ob = _lte_obs(eci, 22755, 276, 925, heard=heard, lat=40.75, lon=-74.0)
+        radio, _ = resolve(
+            [_lte_obs(eci, 22755, 276, 925)] * 3 + [_lte_obs(eci, 22755, 277, 925)],
+            index,
+        )
+        er = estimate_r(radio, ob)
+        self.assertEqual(er.lookup_status, "hit")
+        self.assertIsNotNone(er.est_lat)
+        err, inside = score_row(er, ob)
+        self.assertIsNotNone(err)
+        self.assertIsNotNone(inside)
+        self.assertIsNone(er.r_min_m)
+
+    def test_resolve_stops_when_idle(self):
+        _, passes = resolve([], {})
+        self.assertEqual(passes, 1)
+
+    def test_observation_from_json_without_heard(self):
+        ob = _obs()
+        raw = ob.to_json()
+        data = json.loads(raw)
+        data.pop("heard", None)
+        data.pop("earfcn", None)
+        loaded = Observation.from_json(json.dumps(data))
+        self.assertEqual(loaded.heard, [])
+        self.assertIsNone(loaded.earfcn)
 
 
 class TestGzipCache(unittest.TestCase):
