@@ -3,6 +3,7 @@
 READ_APPROX_OUTPUTS = """
 Output files (under --output)
   estimates_A.csv, estimates_B.csv, estimates_C.csv — one row per sample per method.
+  estimates_A+.csv … estimates_R+.csv — stateful tracks (see docs/stateful.md).
   estimates_R.csv, radio_index.csv — optional; present when neighbor resolution ran.
   metrics.json, observations.jsonl, checkpoint.json, ATTRIBUTION.txt
 
@@ -32,6 +33,7 @@ Methods (one file per letter)
 metrics.json
   global and groups — from A+B+C estimate rows.
   gap — same rollup shape for method R.
+  stateful — per-plus-file rollups when estimates_{A,B,C,R}+.csv exist.
   Useful keys: method_a_hit_rate, median_error_m_all, frac_within_500m_all.
   Filter groups by gps_quality=strict for tightest truth.
 
@@ -39,7 +41,8 @@ Deeper algorithms: approx_dev_loc/docs/overview.md and methods.md
 """.strip()
 
 COMPARE_OUTPUT_HELP = """
-Operands:  LEFT  RIGHT  where each is RUN_DIR or RUN_DIR:METHOD (METHOD = A, B, C, R).
+Operands:  LEFT  RIGHT  where each is RUN_DIR or RUN_DIR:METHOD (METHOD = A, A+, B, B+, C, C+, R, R+).
+  Compare snapshot vs track on one walk:  RUN:A  RUN:A+
 
   Neither has :     legacy — compare matching methods (A vs A, B vs B, …).
   Both have :       single pair — e.g. girik_post:A girik_post:R

@@ -41,8 +41,32 @@ def _row(**kwargs) -> dict[str, str]:
 class TestCompareOperands(unittest.TestCase):
     def test_parse_operand(self):
         self.assertEqual(parse_operand("foo:A").method, "A")
+        self.assertEqual(parse_operand("foo:A+").method, "A+")
         self.assertIsNone(parse_operand("foo").method)
         self.assertIsNone(parse_operand("foo:XY").method)
+
+    def test_discover_a_plus_and_compare_pair(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = Path(td) / "run"
+            run.mkdir()
+            for method in ("A", "A+"):
+                row = _row(method=method, error_m="100", lookup_status="hit")
+                fields = list(ESTIMATE_FIELDS)
+                if method == "A+":
+                    row.update({"speed_m_s": "1", "accel_m_s2": "0", "state_mode": "track"})
+                    fields = fields + ["speed_m_s", "accel_m_s2", "state_mode"]
+                with open(run / f"estimates_{method}.csv", "w", newline="", encoding="utf-8") as f:
+                    w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
+                    w.writeheader()
+                    w.writerow(row)
+            files = discover_method_files(run)
+            self.assertIn("A+", files)
+            result = compare_from_operands(
+                CompareOperand(run, "A"),
+                CompareOperand(run, "A+"),
+            )
+            self.assertEqual(result["mode"], "single")
+            self.assertEqual(result["items"][0]["id"], "A_vs_A+")
 
     def test_build_plan_single_and_expand(self):
         left = Path("/a")

@@ -15,6 +15,7 @@ Run `python3 -m approx_dev_loc` from the repo root. The three paths below are gi
     ├── estimates_B.csv
     ├── estimates_C.csv
     ├── estimates_R.csv          # optional (neighbor resolution)
+    ├── estimates_A+.csv … estimates_R+.csv   # stateful tracks (see approx_dev_loc/docs/stateful.md)
     ├── radio_index.csv          # optional
     ├── metrics.json
     ├── observations.jsonl
@@ -106,7 +107,7 @@ python3 -m tri_viz --help
 
 ## Approximate device location
 
-Documentation: [overview](approx_dev_loc/docs/overview.md) (what the pipeline does) and [methods](approx_dev_loc/docs/methods.md) (lookup and estimators). Operational how-to for outputs is in **`approx_dev_loc --help`**.
+Documentation: [overview](approx_dev_loc/docs/overview.md), [methods](approx_dev_loc/docs/methods.md), and [stateful](approx_dev_loc/docs/stateful.md) (A+/B+/C+/R+ tracks). Operational how-to for outputs is in **`approx_dev_loc --help`**. Compare snapshot vs track: `python3 -m approx_dev_loc.compare approx_outputs/run:A approx_outputs/run:A+`.
 
 ## HackRF to PCAPNG
 

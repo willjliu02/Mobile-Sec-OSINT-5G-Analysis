@@ -28,9 +28,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--method",
-        choices=("A", "B", "C", "R"),
         default=None,
-        help="Visualize only this method (default: all present estimate files)",
+        metavar="METHOD",
+        help="Visualize only estimates_METHOD.csv (e.g. A, A+, R; default: all present)",
     )
     parser.add_argument(
         "--stream",
@@ -88,7 +88,7 @@ def newest_run(root: Path) -> Path:
             mt = max((path / f"estimates_{m}.csv").stat().st_mtime for m in methods_present(path))
             candidates.append((mt, path))
     if not candidates:
-        raise FileNotFoundError(f"no estimates_{{A,B,C,R}}.csv under {root}")
+        raise FileNotFoundError(f"no estimates_<method>.csv under {root}")
     return max(candidates, key=lambda item: item[0])[1]
 
 

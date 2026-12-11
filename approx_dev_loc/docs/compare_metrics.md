@@ -4,7 +4,7 @@
 python3 -m approx_dev_loc.compare  LEFT  RIGHT
 ```
 
-Each operand is `RUN_DIR` or `RUN_DIR:METHOD` (`METHOD` = `A`, `B`, `C`, or `R`). Use paths without extra `:` characters (suffix `:` is only `:[ABCR]`). CSV field definitions: `python3 -m approx_dev_loc --help`. Estimators: [overview.md](overview.md), [methods.md](methods.md).
+Each operand is `RUN_DIR` or `RUN_DIR:METHOD` (`METHOD` = `A`, `A+`, `B`, `B+`, `C`, `C+`, `R`, or `R+`). Use paths without extra `:` characters (suffix `:` is only `:METHOD` with a single letter optionally followed by `+`). Compare snapshot vs track on one walk: `RUN:A` vs `RUN:A+`. CSV fields: `python3 -m approx_dev_loc --help`. Estimators: [overview.md](overview.md), [methods.md](methods.md), [stateful.md](stateful.md).
 
 ## Operands and modes
 
