@@ -59,16 +59,22 @@ For columns, methods A–C/R, and `metrics.json`, see **`python3 -m approx_dev_l
 | Command | Purpose |
 |--------|---------|
 | `python3 -m approx_dev_loc --help` | Pipeline flags and how to read `approx_outputs` |
-| `python3 -m approx_dev_loc.compare RUN1 RUN2 --help` | Score and compare two runs (method A vs A, B vs B, …) |
+| `python3 -m approx_dev_loc.compare … --help` | Compare runs or `RUN:METHOD` pairs (see compare_metrics.md) |
 | `python3 -m tri_viz --help` | Map viewer; legend and input files |
 
-**Compare two runs:**
+**Compare runs** (legacy: A↔A, B↔B, …) or **cross-method** (`RUN:METHOD`):
 
 ```bash
 python3 -m approx_dev_loc.compare \
   approx_outputs/girik_walk_out \
   approx_outputs/girik_walk_out_post_neighbor_resolve
+
+python3 -m approx_dev_loc.compare \
+  approx_outputs/girik_walk_out_post_neighbor_resolve:A \
+  approx_outputs/girik_walk_out_post_neighbor_resolve:R
 ```
+
+Operand rules and every table row: [`approx_dev_loc/docs/compare_metrics.md`](approx_dev_loc/docs/compare_metrics.md).
 
 **View a run** (`tri_viz` uses the standard library only; a venv is optional):
 

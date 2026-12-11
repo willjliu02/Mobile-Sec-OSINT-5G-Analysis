@@ -1,26 +1,39 @@
 # Compare command — metrics reference
 
-`python3 -m approx_dev_loc.compare` reads `estimates_{A,B,C,R}.csv` from two pipeline output directories and prints one ASCII table per **method** and **slice**. Full field definitions for the CSVs: `python3 -m approx_dev_loc --help`. Estimator behavior: [overview.md](overview.md), [methods.md](methods.md).
+```bash
+python3 -m approx_dev_loc.compare  LEFT  RIGHT
+```
+
+Each operand is `RUN_DIR` or `RUN_DIR:METHOD` (`METHOD` = `A`, `B`, `C`, or `R`). Use paths without extra `:` characters (suffix `:` is only `:[ABCR]`). CSV field definitions: `python3 -m approx_dev_loc --help`. Estimators: [overview.md](overview.md), [methods.md](methods.md).
+
+## Operands and modes
+
+| Left | Right | Mode | What gets compared |
+|------|-------|------|-------------------|
+| `dir` | `dir` | **legacy** | Each method letter on both sides: A↔A, B↔B, …; methods only on one side get a single-column table. |
+| `dir:L` | `dir:R` | **single** | One pair: method `L` on the left dir vs method `R` on the right dir (same `dir` allowed). |
+| `dir:L` | `dir` | **expand_right** | Method `L` on the left vs **every** `estimates_*.csv` on the right. |
+| `dir` | `dir:R` | **expand_left** | Every method on the left vs method `R` on the right. |
+
+Cross-method compares (e.g. `girik_post:A` vs `girik_post:R`) still pair rows on `(source_file, modem_timestamp_ms, gci_hex)` so residuals and `paired:*` rows are meaningful on the same walk.
 
 ## Big picture
 
-Use compare when you have two runs on the **same walk** (or the same samples keyed the same way) and want to see whether coverage or accuracy changed. Method **A** in run 1 is always compared to method **A** in run 2, not to B or R. Rows in each estimate file are one sample; the same sample across files is `(source_file, modem_timestamp_ms, gci_hex)`.
-
-Neighbor resolution (method **R**, `radio_index.csv`) can differ between runs even when `estimates_A.csv` is unchanged.
+Use compare to score coverage and accuracy against GPS truth. **Δ (right − left)** is always the second operand minus the first (higher score on the right is a positive Δ).
 
 ## Table layout
 
-Each block is titled `Method X — gps_quality=strict` or `Method X — all_rows`.
+Each block is titled `=== run1:A vs run2:R — gps_quality=strict ===` (labels are `basename:METHOD`, or `--first-label` / `--second-label` for the directory part).
 
 | Column | Meaning |
 |--------|---------|
-| First column | Metric name (rows below). |
-| Run columns | Short directory name, or `--first-label` / `--second-label`. |
-| `Δ (run2−run1)` | Present when both runs have that method file. Numeric: second minus first. Positive score or rate delta means run 2 scored higher. |
+| `metric` | Row names below (counts, rates, score, residuals, `paired:*`, …). |
+| Left / right columns | Summary for that operand’s `estimates_{METHOD}.csv`. |
+| `Δ (run2−run1)` | Right minus left when both sides exist. |
 
-**Slices:** `gps_quality=strict` keeps rows where phone truth has accuracy ≤ 10 m. `all_rows` uses every row in that slice’s filter. Strict tables are printed first when the column exists.
+**Slices:** `gps_quality=strict` first (accuracy ≤ 10 m), then `all_rows`.
 
-Paired-observation rows (`paired:…`) describe both runs together. Those values appear in the **run2** column; run1 shows `—` and **Δ** is `—` (not a per-run difference).
+Paired-observation rows (`paired:…`) are properties of the **pair** of columns. They are shown in the **right** column with `—` on the left and `—` in **Δ** (not a difference of two run-level counts).
 
 ---
 

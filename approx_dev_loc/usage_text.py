@@ -39,11 +39,16 @@ Deeper algorithms: approx_dev_loc/docs/overview.md and methods.md
 """.strip()
 
 COMPARE_OUTPUT_HELP = """
-This command prints ASCII tables (metric rows, run columns, optional Δ run2−run1).
-  One table per method and slice (strict GPS first, then all_rows).
-  Pairs estimates_X.csv by letter (A vs A, B vs B, …).
+Operands:  LEFT  RIGHT  where each is RUN_DIR or RUN_DIR:METHOD (METHOD = A, B, C, R).
 
-  Every metric is defined in: approx_dev_loc/docs/compare_metrics.md
+  Neither has :     legacy — compare matching methods (A vs A, B vs B, …).
+  Both have :       single pair — e.g. girik_post:A girik_post:R
+  Left has : only   expand — that method vs every method file on the right
+  Right has : only  expand — every method file on the left vs that method
 
-  Use --json to write the same numbers for scripting.
+ASCII tables: metric rows, run:METHOD columns, Δ (right − left). One table per
+comparison and slice (strict GPS first, then all_rows).
+
+Full metric glossary: approx_dev_loc/docs/compare_metrics.md
+Use --json for scripting (--first-label / --second-label rename directories).
 """.strip()

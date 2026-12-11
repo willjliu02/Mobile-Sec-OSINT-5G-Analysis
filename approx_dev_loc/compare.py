@@ -9,6 +9,7 @@ import re
 import statistics
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from approx_dev_loc.geo import haversine_m
@@ -376,6 +377,168 @@ def compare_paired(
     }
 
 
+_METHOD_LETTERS = frozenset("ABCR")
+
+
+@dataclass(frozen=True)
+class CompareOperand:
+    path: Path
+    method: str | None
+
+
+@dataclass(frozen=True)
+class ComparisonPairSpec:
+    left_path: Path
+    left_method: str
+    right_path: Path
+    right_method: str
+    pair_id: str
+
+
+def parse_operand(raw: str) -> CompareOperand:
+    if ":" in raw:
+        path_part, suffix = raw.rsplit(":", 1)
+        if len(suffix) == 1 and suffix.upper() in _METHOD_LETTERS:
+            return CompareOperand(Path(path_part), suffix.upper())
+    return CompareOperand(Path(raw), None)
+
+
+def resolve_operand(op: CompareOperand, cwd: Path) -> CompareOperand:
+    path = op.path
+    if not path.is_absolute():
+        path = (cwd / path).resolve()
+    else:
+        path = path.resolve()
+    return CompareOperand(path, op.method)
+
+
+def build_comparison_plan(
+    left: CompareOperand,
+    right: CompareOperand,
+    files_left: dict[str, Path],
+    files_right: dict[str, Path],
+) -> tuple[str, list[ComparisonPairSpec]]:
+    lm, rm = left.method, right.method
+    if lm is None and rm is None:
+        mode = "legacy"
+        letters = sorted(set(files_left) | set(files_right))
+        plan: list[ComparisonPairSpec] = []
+        for letter in letters:
+            if letter in files_left and letter in files_right:
+                plan.append(
+                    ComparisonPairSpec(left.path, letter, right.path, letter, f"{letter}_vs_{letter}")
+                )
+            elif letter in files_left:
+                plan.append(
+                    ComparisonPairSpec(left.path, letter, right.path, letter, f"{letter}_run1_only")
+                )
+            else:
+                plan.append(
+                    ComparisonPairSpec(left.path, letter, right.path, letter, f"{letter}_run2_only")
+                )
+        return mode, plan
+
+    if lm is not None and rm is not None:
+        return "single", [
+            ComparisonPairSpec(left.path, lm, right.path, rm, f"{lm}_vs_{rm}"),
+        ]
+
+    if lm is not None:
+        mode = "expand_right"
+        return mode, [
+            ComparisonPairSpec(left.path, lm, right.path, m, f"{lm}_vs_{m}")
+            for m in sorted(files_right)
+        ]
+
+    assert rm is not None
+    mode = "expand_left"
+    return mode, [
+        ComparisonPairSpec(left.path, m, right.path, rm, f"{m}_vs_{rm}")
+        for m in sorted(files_left)
+    ]
+
+
+def compare_one_pair(
+    spec: ComparisonPairSpec,
+    *,
+    files_left: dict[str, Path],
+    files_right: dict[str, Path],
+    left_dir_label: str,
+    right_dir_label: str,
+) -> dict:
+    item: dict = {
+        "id": spec.pair_id,
+        "left_method": spec.left_method,
+        "right_method": spec.right_method,
+        "left_path": str(spec.left_path),
+        "right_path": str(spec.right_path),
+        "left_label": _column_label(left_dir_label, spec.left_method),
+        "right_label": _column_label(right_dir_label, spec.right_method),
+    }
+    left_stats = None
+    right_stats = None
+    if spec.left_method in files_left:
+        rows = load_rows(files_left[spec.left_method])
+        left_stats = summarize_file(rows, spec.left_method, item["left_label"])
+        item["left"] = left_stats
+    if spec.right_method in files_right:
+        rows = load_rows(files_right[spec.right_method])
+        right_stats = summarize_file(rows, spec.right_method, item["right_label"])
+        item["right"] = right_stats
+
+    paired_slices: dict[str, dict] = {}
+    if left_stats and right_stats:
+        for sk in left_stats["slices"]:
+            if sk in right_stats["slices"]:
+                paired_slices[sk] = compare_paired(left_stats, right_stats, slice_key=sk)
+    item["paired"] = paired_slices
+    return item
+
+
+def compare_from_operands(
+    left: CompareOperand,
+    right: CompareOperand,
+    *,
+    first_label: str | None = None,
+    second_label: str | None = None,
+) -> dict:
+    left_dir_label = first_label or str(left.path)
+    right_dir_label = second_label or str(right.path)
+    files_left = discover_method_files(left.path)
+    files_right = discover_method_files(right.path)
+    mode, plan = build_comparison_plan(left, right, files_left, files_right)
+
+    items = [
+        compare_one_pair(
+            spec,
+            files_left=files_left,
+            files_right=files_right,
+            left_dir_label=left_dir_label,
+            right_dir_label=right_dir_label,
+        )
+        for spec in plan
+    ]
+
+    shared = sorted(set(files_left) & set(files_right))
+    return {
+        "mode": mode,
+        "first": _operand_display(left, left_dir_label),
+        "second": _operand_display(right, right_dir_label),
+        "left_operand": {"path": str(left.path), "method": left.method},
+        "right_operand": {"path": str(right.path), "method": right.method},
+        "paired_methods": shared if mode == "legacy" else None,
+        "unpaired_first_only": sorted(set(files_left) - set(files_right)) if mode == "legacy" else [],
+        "unpaired_second_only": sorted(set(files_right) - set(files_left)) if mode == "legacy" else [],
+        "items": items,
+    }
+
+
+def _operand_display(op: CompareOperand, dir_label: str) -> str:
+    if op.method:
+        return f"{dir_label}:{op.method}"
+    return dir_label
+
+
 def compare_runs(
     first_dir: Path,
     second_dir: Path,
@@ -383,44 +546,12 @@ def compare_runs(
     first_label: str | None = None,
     second_label: str | None = None,
 ) -> dict:
-    first_label = first_label or str(first_dir)
-    second_label = second_label or str(second_dir)
-    files_a = discover_method_files(first_dir)
-    files_b = discover_method_files(second_dir)
-    all_letters = sorted(set(files_a) | set(files_b))
-    paired = sorted(set(files_a) & set(files_b))
-    unpaired_a = sorted(set(files_a) - set(files_b))
-    unpaired_b = sorted(set(files_b) - set(files_a))
-
-    methods: dict[str, dict] = {}
-    comparisons: dict[str, dict] = {}
-
-    for letter in all_letters:
-        entry: dict = {}
-        if letter in files_a:
-            rows = load_rows(files_a[letter])
-            entry["first"] = summarize_file(rows, letter, first_label)
-        if letter in files_b:
-            rows = load_rows(files_b[letter])
-            entry["second"] = summarize_file(rows, letter, second_label)
-        methods[letter] = entry
-
-        if letter in paired:
-            comp_slices = {}
-            for sk in entry["first"]["slices"]:
-                if sk in entry["second"]["slices"]:
-                    comp_slices[sk] = compare_paired(entry["first"], entry["second"], slice_key=sk)
-            comparisons[letter] = comp_slices
-
-    return {
-        "first": first_label,
-        "second": second_label,
-        "paired_methods": paired,
-        "unpaired_first_only": unpaired_a,
-        "unpaired_second_only": unpaired_b,
-        "methods": methods,
-        "comparisons": comparisons,
-    }
+    return compare_from_operands(
+        CompareOperand(first_dir, None),
+        CompareOperand(second_dir, None),
+        first_label=first_label,
+        second_label=second_label,
+    )
 
 
 def _fmt_pct(x: float | None) -> str:
@@ -447,6 +578,10 @@ def _short_run_label(label: str, *, max_len: int = 28) -> str:
     if len(name) > max_len:
         return name[: max_len - 1] + "…"
     return name
+
+
+def _column_label(dir_label: str, method: str) -> str:
+    return f"{_short_run_label(dir_label)}:{method}"
 
 
 def _format_metric_value(key: str, value: int | float | None) -> str:
@@ -599,71 +734,87 @@ def format_method_slice_table(
     return _ascii_table(headers, body)
 
 
+def _comparison_title(item: dict, slice_key: str) -> str:
+    has_left = "left" in item
+    has_right = "right" in item
+    if has_left and has_right:
+        return f"=== {item['left_label']} vs {item['right_label']} — {slice_key} ==="
+    if has_right:
+        return f"=== {item['right_label']} — {slice_key} ==="
+    return f"=== {item['left_label']} — {slice_key} ==="
+
+
 def _print_comparison(result: dict) -> None:
-    print(f"Run 1: {result['first']}")
-    print(f"Run 2: {result['second']}")
-    if result["unpaired_first_only"]:
-        print(f"Methods only in run 1: {', '.join(result['unpaired_first_only'])}")
-    if result["unpaired_second_only"]:
-        print(f"Methods only in run 2: {', '.join(result['unpaired_second_only'])}")
+    print(f"Left:  {result['first']}")
+    print(f"Right: {result['second']}")
+    print(f"Mode:  {result['mode']}")
+    if result.get("unpaired_first_only"):
+        print(f"Methods only on left (legacy): {', '.join(result['unpaired_first_only'])}")
+    if result.get("unpaired_second_only"):
+        print(f"Methods only on right (legacy): {', '.join(result['unpaired_second_only'])}")
     print("Metric glossary: approx_dev_loc/docs/compare_metrics.md")
     print()
 
-    all_letters = sorted(result["methods"].keys())
-    for letter in all_letters:
-        entry = result["methods"][letter]
-        has_first = "first" in entry
-        has_second = "second" in entry
+    for item in result["items"]:
         slice_keys: set[str] = set()
-        if has_first:
-            slice_keys.update(entry["first"]["slices"])
-        if has_second:
-            slice_keys.update(entry["second"]["slices"])
-        paired_letter = result["comparisons"].get(letter, {})
-
-        suffix = ""
-        if has_second and not has_first:
-            suffix = " (run 2 only)"
-        elif has_first and not has_second:
-            suffix = " (run 1 only)"
+        if "left" in item:
+            slice_keys.update(item["left"]["slices"])
+        if "right" in item:
+            slice_keys.update(item["right"]["slices"])
+        paired_slices = item.get("paired") or {}
 
         for sk in _slice_order(list(slice_keys)):
-            print(f"=== Method {letter}{suffix} — {sk} ===")
-            s1 = entry["first"]["slices"].get(sk) if has_first else None
-            s2 = entry["second"]["slices"].get(sk) if has_second else None
+            print(_comparison_title(item, sk))
+            s1 = item["left"]["slices"].get(sk) if "left" in item else None
+            s2 = item["right"]["slices"].get(sk) if "right" in item else None
             pub1 = _public_slice(s1) if s1 else None
             pub2 = _public_slice(s2) if s2 else None
-            paired = paired_letter.get(sk)
+            paired = paired_slices.get(sk)
+            label_left = item.get("left_label", "")
+            label_right = item.get("right_label", "")
             print(
                 format_method_slice_table(
                     pub1,
                     pub2,
                     paired,
-                    label_first=result["first"],
-                    label_second=result["second"],
+                    label_first=label_left,
+                    label_second=label_right,
                 )
             )
             print()
 
 
 def _json_ready(result: dict) -> dict:
-    out = dict(result)
-
-    def clean_method(m: dict) -> dict:
-        cleaned = {"method": m["method"], "run": m["run"], "slices": {}}
-        for sk, summary in m["slices"].items():
+    def clean_side(side: dict | None) -> dict | None:
+        if side is None:
+            return None
+        cleaned = {"method": side["method"], "run": side["run"], "slices": {}}
+        for sk, summary in side["slices"].items():
             cleaned["slices"][sk] = _public_slice(summary)
         return cleaned
 
-    methods = {}
-    for letter, entry in result["methods"].items():
-        methods[letter] = {}
-        if "first" in entry:
-            methods[letter]["first"] = clean_method(entry["first"])
-        if "second" in entry:
-            methods[letter]["second"] = clean_method(entry["second"])
-    out["methods"] = methods
-    return out
+    items_out = []
+    for item in result["items"]:
+        items_out.append(
+            {
+                "id": item["id"],
+                "left_method": item["left_method"],
+                "right_method": item["right_method"],
+                "left_path": item["left_path"],
+                "right_path": item["right_path"],
+                "left": clean_side(item.get("left")),
+                "right": clean_side(item.get("right")),
+                "paired": item.get("paired") or {},
+            }
+        )
+    return {
+        "mode": result["mode"],
+        "first": result["first"],
+        "second": result["second"],
+        "left_operand": result["left_operand"],
+        "right_operand": result["right_operand"],
+        "items": items_out,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -673,8 +824,14 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"{READ_APPROX_OUTPUTS}\n\n{COMPARE_OUTPUT_HELP}",
     )
-    p.add_argument("first", type=Path, help="First run directory (baseline)")
-    p.add_argument("second", type=Path, help="Second run directory")
+    p.add_argument(
+        "first",
+        help="Left operand: RUN_DIR or RUN_DIR:METHOD (METHOD is A, B, C, or R)",
+    )
+    p.add_argument(
+        "second",
+        help="Right operand: RUN_DIR or RUN_DIR:METHOD",
+    )
     p.add_argument(
         "--json",
         type=Path,
@@ -688,16 +845,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    first = args.first.resolve()
-    second = args.second.resolve()
+    cwd = Path.cwd()
+    left = resolve_operand(parse_operand(args.first), cwd)
+    right = resolve_operand(parse_operand(args.second), cwd)
 
-    if not discover_method_files(first) and not discover_method_files(second):
+    if not discover_method_files(left.path) and not discover_method_files(right.path):
         print("No estimates_*.csv found in either directory.", file=sys.stderr)
         return 1
 
-    result = compare_runs(
-        first,
-        second,
+    result = compare_from_operands(
+        left,
+        right,
         first_label=args.first_label,
         second_label=args.second_label,
     )

@@ -126,10 +126,12 @@ class TestCompareRuns(unittest.TestCase):
             self.assertEqual(discover_method_files(run1), {"A": run1 / "estimates_A.csv", "B": run1 / "estimates_B.csv"})
 
             result = compare_runs(run1, run2)
+            self.assertEqual(result["mode"], "legacy")
             self.assertEqual(result["paired_methods"], ["A", "B"])
             self.assertEqual(result["unpaired_second_only"], ["R"])
 
-            paired = result["comparisons"]["A"]["all_rows"]
+            a_item = next(i for i in result["items"] if i["id"] == "A_vs_A")
+            paired = a_item["paired"]["all_rows"]
             self.assertEqual(paired["second_closer"], 1)
             self.assertGreater(paired["median_delta_first_minus_second_m"], 0)
 
@@ -137,7 +139,7 @@ class TestCompareRuns(unittest.TestCase):
             code = main([str(run1), str(run2), "--json", str(out_json)])
             self.assertEqual(code, 0)
             data = json.loads(out_json.read_text())
-            self.assertIn("methods", data)
+            self.assertIn("items", data)
 
 
 if __name__ == "__main__":

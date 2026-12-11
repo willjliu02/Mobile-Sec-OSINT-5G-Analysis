@@ -185,4 +185,4 @@ Run `python3 -m approx_dev_loc --help` for flags.
 
 For formulas, linkage predicates, and audit steps, see [methods.md](methods.md).
 
-To compare two `--output` folders side by side, run `python3 -m approx_dev_loc.compare` and read [compare_metrics.md](compare_metrics.md) for each table row.
+To compare two `--output` folders—or methods across them with `RUN:A RUN:R` syntax—run `python3 -m approx_dev_loc.compare` and read [compare_metrics.md](compare_metrics.md) for operands and each table row.
