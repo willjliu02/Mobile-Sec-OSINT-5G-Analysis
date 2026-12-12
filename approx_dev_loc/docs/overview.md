@@ -151,6 +151,8 @@ After the radio table, each observation still gets serving lookup with fallbacks
 
 **R.** RSRP-weighted average of serving plus **`heard`** neighbors whose `(plmn, earfcn, pci)` resolved in the radio table. Built from **all** traces in the folder. Allowed error = largest `range` among cells in the average. No timing ring.
 
+**A+**, **B+**, **C+**, and **R+** smooth each method’s own snapshot over time (decayed history, speed/accel gate, coast on short misses). They are written after the stateless files; see [stateful.md](stateful.md).
+
 | | B | R |
 |---|---|---|
 | Neighbor identity | Cell id in JSON + OpenCelliD | EARFCN + PCI; table supplies location |
@@ -167,9 +169,10 @@ Written to `--output`:
 - **`observations.jsonl`**: deduped readings, including `neighbors`, `heard`, `earfcn`, timing advance when present.
 - **`estimates_A.csv`**, **`estimates_B.csv`**, **`estimates_C.csv`**: **one row per reading** for methods A, B, and C (same columns as before).
 - **`estimates_R.csv`**: **one row per reading**, `method` = `R`.
+- **`estimates_A+.csv`** … **`estimates_R+.csv`**: same one-row-per-reading shape plus `speed_m_s`, `accel_m_s2`, `state_mode` (see [stateful.md](stateful.md)).
 - **`radio_index.csv`**: one row per bound `(plmn, earfcn, pci)` with `eci`, `tac`, `lat`, `lon`, `range_m`, `samples`, `source` (`serving` | `opencellid` | `cosite` | `coheard`), `votes`, `filled_pass`. `eci`/`tac` often empty for `coheard`.
-- **`metrics.json`**: `global` and `groups` from **A/B/C only**; top-level **`gap`** object from `estimates_R.csv` (same rollup shape).
-- **`ATTRIBUTION.txt`**, **`checkpoint.json`**: as before. **`--restart`** also removes `radio_index.csv` and all `estimates_{A,B,C,R}.csv` files.
+- **`metrics.json`**: `global` and `groups` from **A/B/C only**; top-level **`gap`** from `estimates_R.csv`; **`stateful`** rollups per plus file when present.
+- **`ATTRIBUTION.txt`**, **`checkpoint.json`**: as before. **`--restart`** also removes `radio_index.csv` and all stateless and plus estimate CSVs.
 
 ## 6. How to view it
 
@@ -184,3 +187,5 @@ Run `python3 -m approx_dev_loc --help` for flags.
 **`metrics.json`** — Compare `global` (A/B/C) vs `gap` (R). If checkpoint `stage=done`, the run exits without recomputing unless you use **`--restart`**.
 
 For formulas, linkage predicates, and audit steps, see [methods.md](methods.md).
+
+To compare two `--output` folders—or methods across them with `RUN:A RUN:R` syntax—run `python3 -m approx_dev_loc.compare` and read [compare_metrics.md](compare_metrics.md) for operands and each table row.

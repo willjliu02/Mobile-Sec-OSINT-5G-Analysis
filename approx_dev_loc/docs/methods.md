@@ -2,7 +2,7 @@
 
 This note is the low-level companion to [overview.md](overview.md). It uses the same six sections. Sections 3 and 4 carry match logic, the radio table, and estimators A–C and R.
 
-Implementation references: [join.py](../join.py), [estimate.py](../estimate.py), [resolve.py](../resolve.py), [traces.py](../traces.py), [geo.py](../geo.py), [keys.py](../keys.py), [gnss.py](../gnss.py), [output.py](../output.py), [metrics.py](../metrics.py), [pipeline.py](../pipeline.py).
+Implementation references: [join.py](../join.py), [estimate.py](../estimate.py), [stateful.py](../stateful.py), [resolve.py](../resolve.py), [traces.py](../traces.py), [geo.py](../geo.py), [keys.py](../keys.py), [gnss.py](../gnss.py), [output.py](../output.py), [metrics.py](../metrics.py), [pipeline.py](../pipeline.py).
 
 ## 1. Data fed in
 
@@ -175,7 +175,7 @@ Exact `(radio, mcc, mnc, tac, gci)` on `Observation.neighbors`. Does not read `h
 
 ## 4. What the methods are
 
-Each observation: **one** row each in `estimates_A.csv`, `estimates_B.csv`, `estimates_C.csv`, and `estimates_R.csv`.
+Each observation: **one** row each in `estimates_A.csv`, `estimates_B.csv`, `estimates_C.csv`, and `estimates_R.csv`. After those are written, the pipeline emits matching **A+** / **B+** / **C+** / **R+** rows in separate CSVs using [stateful.py](../stateful.py) (see [stateful.md](stateful.md)).
 
 ### Method A — serving-cell proxy
 

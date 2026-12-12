@@ -8,6 +8,7 @@ from pathlib import Path
 from tri_viz.legend import format_legend
 from tri_viz.load import load_stops, methods_present, resolve_methods
 from tri_viz.serve import serve
+from tri_viz.usage_text import TRI_VIZ_EPILOG
 from tri_viz.walk import serve_walk, write_walk
 
 DEFAULT_ROOT = Path("approx_outputs")
@@ -17,6 +18,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tri_viz",
         description="Step through an approx_dev_loc run on a street map.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=TRI_VIZ_EPILOG,
     )
     parser.add_argument(
         "run",
@@ -26,9 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--method",
-        choices=("A", "B", "C", "R"),
         default=None,
-        help="Visualize only this method (default: all present estimate files)",
+        metavar="METHOD",
+        help="Visualize only estimates_METHOD.csv (e.g. A, A+, R; default: all present)",
     )
     parser.add_argument(
         "--stream",
@@ -109,7 +112,7 @@ def newest_run(root: Path) -> Path:
             mt = max((path / f"estimates_{m}.csv").stat().st_mtime for m in methods_present(path))
             candidates.append((mt, path))
     if not candidates:
-        raise FileNotFoundError(f"no estimates_{{A,B,C,R}}.csv under {root}")
+        raise FileNotFoundError(f"no estimates_<method>.csv under {root}")
     return max(candidates, key=lambda item: item[0])[1]
 
 

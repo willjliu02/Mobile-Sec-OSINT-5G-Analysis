@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import csv
+import re
 from datetime import datetime
 from pathlib import Path
+
+_ESTIMATE_CSV_RE = re.compile(r"^estimates_([A-Za-z0-9]+\+?)\.csv$")
+_METHOD_STEM_RE = re.compile(r"^[A-Za-z0-9]+\+?$")
 
 SHARED_KEYS = (
     "source_file",
@@ -35,6 +39,8 @@ METHOD_KEYS = (
     "inside_range",
 )
 METHOD_ORDER = ("A", "B", "C", "R")
+DISPLAY_ORDER = ("A", "A+", "B", "B+", "C", "C+", "R", "R+")
+_PLUS_BASE = {"A+": "A", "B+": "B", "C+": "C", "R+": "R"}
 REQUIRED_COLUMNS = (
     "source_file",
     "line_no",
@@ -75,26 +81,50 @@ NUMERIC_COLUMNS = (
 
 
 def estimate_filename(method: str) -> str:
-    if method not in METHOD_ORDER:
+    if not _METHOD_STEM_RE.fullmatch(method):
         raise ValueError(f"invalid method {method!r}")
     return f"estimates_{method}.csv"
 
 
+def _normalize_method_id(stem: str) -> str:
+    if stem.endswith("+"):
+        return stem[:-1].upper() + "+"
+    return stem.upper()
+
+
+def _sort_method_ids(methods: set[str]) -> tuple[str, ...]:
+    rank = {m: i for i, m in enumerate(DISPLAY_ORDER)}
+
+    def key(m: str) -> tuple[int, str]:
+        return (rank.get(m, 100), m)
+
+    return tuple(sorted(methods, key=key))
+
+
 def methods_present(run_dir: Path) -> tuple[str, ...]:
-    return tuple(m for m in METHOD_ORDER if (run_dir / estimate_filename(m)).is_file())
+    found: set[str] = set()
+    if not run_dir.is_dir():
+        return ()
+    for path in run_dir.iterdir():
+        if not path.is_file():
+            continue
+        m = _ESTIMATE_CSV_RE.match(path.name)
+        if not m:
+            continue
+        found.add(_normalize_method_id(m.group(1)))
+    return _sort_method_ids(found)
 
 
 def resolve_methods(run_dir: Path, selected: str | None) -> tuple[str, ...]:
     if selected is not None:
-        if selected not in METHOD_ORDER:
-            raise ValueError(f"invalid method {selected!r}")
-        path = run_dir / estimate_filename(selected)
+        method = _normalize_method_id(selected)
+        path = run_dir / estimate_filename(method)
         if not path.is_file():
-            raise FileNotFoundError(f"no {estimate_filename(selected)} in {run_dir}")
-        return (selected,)
+            raise FileNotFoundError(f"no {estimate_filename(method)} in {run_dir}")
+        return (method,)
     present = methods_present(run_dir)
     if not present:
-        raise FileNotFoundError(f"no estimates_{{A,B,C,R}}.csv in {run_dir}")
+        raise FileNotFoundError(f"no estimates_<method>.csv in {run_dir}")
     return present
 
 
@@ -122,14 +152,8 @@ def _check_header(path: Path, fieldnames: list[str] | None) -> list[str]:
     names = set(fieldnames)
     required = set(REQUIRED_COLUMNS)
     missing = sorted(required - names)
-    unexpected = sorted(names - required)
-    if missing or unexpected:
-        parts = []
-        if missing:
-            parts.append(f"missing columns: {', '.join(missing)}")
-        if unexpected:
-            parts.append(f"unexpected columns: {', '.join(unexpected)}")
-        raise ValueError(f"{path}: {'; '.join(parts)}")
+    if missing:
+        raise ValueError(f"{path}: missing columns: {', '.join(missing)}")
     return list(fieldnames)
 
 
@@ -173,10 +197,20 @@ def _same_point(a: dict, b: dict) -> bool:
     )
 
 
+def _same_ring(a: dict, b: dict) -> bool:
+    return a.get("r_min_m") == b.get("r_min_m") and a.get("r_max_m") == b.get("r_max_m")
+
+
+def _rows_method_order(rows: dict[str, dict]) -> list[str]:
+    return [m for m in DISPLAY_ORDER if m in rows] + sorted(
+        m for m in rows if m not in DISPLAY_ORDER
+    )
+
+
 def format_detail(stop: dict, index: int, total: int) -> str:
     """One sample as `key: value` lines, the way a JSON object is read aloud."""
     rows: dict[str, dict] = stop["rows"]
-    methods = [name for name in METHOD_ORDER if name in rows]
+    methods = _rows_method_order(rows)
     lines = [f"sample: {index}/{total}"]
     if not methods:
         return "\n".join(lines)
@@ -253,6 +287,8 @@ def _read_method_file(
                 raise ValueError(
                     f"{path}: line {line_i}: duplicate method {letter} for {source}:{line_no}"
                 )
+            merged_cols = list(dict.fromkeys(bucket["columns"] + columns))
+            bucket["columns"] = merged_cols
             row_vals = {k: row.get(k, "") or "" for k in SHARED_KEYS}
             for other_row in bucket["rows"].values():
                 for shared_key in SHARED_KEYS:
@@ -261,7 +297,7 @@ def _read_method_file(
                         raise ValueError(
                             f"{path}: line {line_i}: {shared_key} disagrees for {source}:{line_no}"
                         )
-            bucket["rows"][letter] = {k: row.get(k, "") or "" for k in columns}
+            bucket["rows"][letter] = {k: row.get(k, "") or "" for k in merged_cols}
     return seen_index
 
 
@@ -297,7 +333,7 @@ def load_stops(run_dir: Path, methods: tuple[str, ...] | None = None) -> list[di
             raise ValueError(
                 f"{run_dir}: sample {source}:{line_no} missing method(s) {', '.join(missing)}"
             )
-        first_name = next(m for m in METHOD_ORDER if m in rows)
+        first_name = _rows_method_order(rows)[0]
         first = rows[first_name]
         truth_lat = _num(first.get("truth_lat"))
         truth_lon = _num(first.get("truth_lon"))
@@ -331,6 +367,16 @@ def load_stops(run_dir: Path, methods: tuple[str, ...] | None = None) -> list[di
             show = method["kind"] != "miss"
             if name == "B" and method_a is not None and _same_point(method_a, method):
                 show = False
+            base_name = _PLUS_BASE.get(name)
+            if base_name:
+                base_m = methods_out.get(base_name)
+                if base_m is not None and method["kind"] == "point" and base_m["kind"] == "point":
+                    if _same_point(base_m, method):
+                        if name == "C+":
+                            if _same_ring(method, base_m):
+                                show = False
+                        else:
+                            show = False
             method["show"] = show
         stops.append(
             {

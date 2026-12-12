@@ -5,10 +5,16 @@ import csv
 from pathlib import Path
 
 METHOD_LETTERS = ("A", "B", "C", "R")
+STATEFUL_METHODS = ("A+", "B+", "C+", "R+")
+ALL_METHOD_IDS = METHOD_LETTERS + STATEFUL_METHODS
+
+
+def _valid_method_id(method: str) -> bool:
+    return method in METHOD_LETTERS or method in STATEFUL_METHODS
 
 
 def estimate_csv_name(method: str, *, partial: bool = False) -> str:
-    if method not in METHOD_LETTERS:
+    if not _valid_method_id(method):
         raise ValueError(f"invalid method {method!r}")
     suffix = ".csv.partial" if partial else ".csv"
     return f"estimates_{method}{suffix}"
@@ -90,6 +96,62 @@ def observation_to_csv_rows(obs, estimates, errors_inside) -> list[dict]:
             }
         )
     return rows
+
+
+STATEFUL_EXTRA_FIELDS = ("speed_m_s", "accel_m_s2", "state_mode")
+STATEFUL_ESTIMATE_FIELDS = list(ESTIMATE_FIELDS) + list(STATEFUL_EXTRA_FIELDS)
+
+
+def stateful_observation_to_csv_rows(obs, estimates) -> list[dict]:
+    from approx_dev_loc.estimate import gps_quality
+    from approx_dev_loc.stateful import StatefulEstimateRow
+
+    rows = []
+    for er in estimates:
+        if not isinstance(er, StatefulEstimateRow):
+            raise TypeError("expected StatefulEstimateRow")
+        rows.append(
+            {
+                "source_file": obs.source_file,
+                "line_no": obs.line_no,
+                "captured_time": obs.captured_time,
+                "technology": obs.technology,
+                "plmn": obs.plmn,
+                "gci_hex": obs.gci_hex,
+                "tac": obs.tac,
+                "pci": obs.pci,
+                "modem_timestamp_ms": obs.modem_timestamp_ms,
+                "method": er.method,
+                "lookup_status": er.lookup_status,
+                "match_variant": er.match_variant,
+                "match_note": er.match_note,
+                "est_lat": er.est_lat,
+                "est_lon": er.est_lon,
+                "uncertainty_m": er.uncertainty_m,
+                "r_min_m": er.r_min_m,
+                "r_max_m": er.r_max_m,
+                "db_samples": er.db_samples,
+                "pci_mismatch": er.pci_mismatch,
+                "candidate_count": er.candidate_count,
+                "truth_lat": obs.latitude,
+                "truth_lon": obs.longitude,
+                "gps_quality": gps_quality(obs),
+                "error_m": er.error_m,
+                "inside_range": er.inside_range,
+                "speed_m_s": er.speed_m_s,
+                "accel_m_s2": er.accel_m_s2,
+                "state_mode": er.state_mode,
+            }
+        )
+    return rows
+
+
+def write_stateful_estimates(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=STATEFUL_ESTIMATE_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
 
 
 RADIO_INDEX_FIELDS = [

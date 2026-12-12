@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from approx_dev_loc.pipeline import run
+from approx_dev_loc.usage_text import READ_APPROX_OUTPUTS
 from approx_dev_loc.validate import ValidationError
 
 DEFAULT_TRACES = Path("lte_discovery/mob_sec_lte_discovery_collection")
@@ -16,9 +17,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="approx_dev_loc",
         description=(
-            "Estimate device latitude/longitude from LTE Discovery CSV traces "
-            "using OpenCelliD serving-cell lookup."
+            "Estimate device location from LTE Discovery CSV traces and OpenCelliD. "
+            "Writes per-method estimate CSVs under --output."
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=READ_APPROX_OUTPUTS,
     )
     p.add_argument(
         "--traces",
@@ -30,10 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         required=True,
-        help=(
-            "Writable directory for estimates_A/B/C/R.csv, radio_index.csv, "
-            "metrics.json, and checkpoint files"
-        ),
+        help="Writable output directory (see epilog for files written)",
     )
     p.add_argument(
         "--cache",
